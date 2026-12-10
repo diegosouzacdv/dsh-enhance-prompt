@@ -1,6 +1,6 @@
 {
   "name": "@diegosouzacdv/dsh-enhance-prompt",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "type": "module",
   "description": "Enhance your prompt with AI-generated technical detail before sending — context-grounded prompt enhancement for DeepSeek Harness",
   "license": "MIT",

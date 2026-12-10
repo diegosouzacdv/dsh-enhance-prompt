@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/enhance-prompt',
+  id: '@diegosouzacdv/dsh-enhance-prompt',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
