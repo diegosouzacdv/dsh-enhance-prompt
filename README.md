@@ -2,8 +2,6 @@
 
 AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Transforms your brief prompt into a detailed, technically precise, context-grounded prompt before you send it.
 
-![neon card with D toggle and yellow sparkle button](docs/preview.svg)
-
 ## Features
 
 - **✨ One-click enhancement** — button in the composer toolbar (next to Send)
