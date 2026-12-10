@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "title": { "en": "Diego's DSH Plugins", "pt": "Plugins DSH do Diego" },
+  "description": { "en": "Community plugins for DeepSeek Harness by diegosouzacdv", "pt": "Plugins comunitários para DeepSeek Harness por diegosouzacdv" },
+  "metadata": {
+    "categories": {
+      "productivity": { "en": "Productivity", "pt": "Produtividade" }
+    },
+    "labels": {
+      "ai-powered": { "en": "AI-Powered", "pt": "Com IA" },
+      "prompt-engineering": { "en": "Prompt Engineering", "pt": "Engenharia de Prompt" }
+    },
+    "sortKeys": {
+      "popularity": { "en": "Popularity", "pt": "Popularidade" }
+    }
+  },
+  "plugins": [
+    {
+      "name": "@diegosouzacdv/dsh-enhance-prompt",
+      "title": { "en": "Enhance Prompt", "pt": "Aprimorar Prompt" },
+      "description": {
+        "en": "AI-powered prompt enhancement with context grounding. Transforms brief prompts into detailed, technically precise prompts using your session's LLM. Two modes: Deep (full context) and Quick (fast expansion).",
+        "pt": "Aprimoramento de prompts com IA e contexto. Transforma prompts breves em prompts detalhados e tecnicamente precisos usando o LLM da sessão. Dois modos: Profundo (contexto completo) e Rápido (expansão rápida)."
+      },
+      "icon": "https://raw.githubusercontent.com/diegosouzacdv/dsh-enhance-prompt/master/icon.svg",
+      "author": "diegosouzacdv",
+      "homepage": "https://github.com/diegosouzacdv/dsh-enhance-prompt",
+      "repository": {
+        "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt"
+      },
+      "metadata": {
+        "category": "productivity",
+        "keywords": ["prompt-enhancement", "ai", "llm", "context-grounding", "deepseek-harness"],
+        "labels": ["ai-powered", "prompt-engineering"],
+        "sortKeys": { "popularity": 0 }
+      },
+      "versions": [
+        {
+          "version": "1.1.0",
+          "publishTimestamp": 1796932028,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt",
+            "commit": "d3423c0ba6be9c434943725c78e1e920e667772b"
+          },
+          "engines": {
+            "dsh": ">=0.2.0"
+          }
+        }
+      ]
+    }
+  ]
+}
