@@ -4,14 +4,14 @@
   "description": { "en": "Community plugins for DeepSeek Harness by diegosouzacdv", "pt": "Plugins comunitários para DeepSeek Harness por diegosouzacdv" },
   "metadata": {
     "categories": {
-      "productivity": { "en": "Productivity", "pt": "Produtividade" }
+      "productivity": { "title": { "en": "Productivity", "pt": "Produtividade" } }
     },
     "labels": {
-      "ai-powered": { "en": "AI-Powered", "pt": "Com IA" },
-      "prompt-engineering": { "en": "Prompt Engineering", "pt": "Engenharia de Prompt" }
+      "ai-powered": { "title": { "en": "AI-Powered", "pt": "Com IA" } },
+      "prompt-engineering": { "title": { "en": "Prompt Engineering", "pt": "Engenharia de Prompt" } }
     },
     "sortKeys": {
-      "popularity": { "en": "Popularity", "pt": "Popularidade" }
+      "popularity": { "title": { "en": "Popularity", "pt": "Popularidade" } }
     }
   },
   "plugins": [
