@@ -49,6 +49,15 @@ Then add debugging context and instructions AROUND it. Never remove, summarize, 
 export const inject = ['commands', 'llm', 'webServer', 'agents', 'workingDirectory']
 
 export function apply(ctx, config) {
+  // Capture service references at activation time (context is active here).
+  // HTTP request handlers run outside the active Cordis context,
+  // so we must use these captured references instead of ctx.xxx at request time.
+  const llm = ctx.llm
+  const agents = ctx.agents
+  const commands = ctx.commands
+  const webServer = ctx.webServer
+  const workingDirectory = ctx.workingDirectory
+
   // detailLevel: 'quick' (fast, no context) or 'deep' (full context grounding)
   const detailLevel = config.detailLevel || 'deep'
   const isQuick = detailLevel === 'quick'
@@ -94,7 +103,7 @@ export function apply(ctx, config) {
       const contextParts = []
 
       // Workspace context
-      const workspaceCtx = buildWorkspaceContext(ctx, agent)
+      const workspaceCtx = buildWorkspaceContext(workingDirectory, agent)
       if (workspaceCtx) {
         contextParts.push(workspaceCtx)
       }
@@ -124,7 +133,7 @@ export function apply(ctx, config) {
 
     // Stream the LLM response
     let enhanced = ''
-    for await (const chunk of ctx.llm.stream({
+    for await (const chunk of llm.stream({
       provider,
       model,
       messages,
@@ -150,7 +159,7 @@ export function apply(ctx, config) {
   }
 
   // --- Register the /enhance slash command ---
-  const disposeCommand = ctx.commands.register({
+  const disposeCommand = commands.register({
     name: 'enhance',
     description: 'Enhance the current prompt with AI-generated technical detail',
     input: { hint: '<text to enhance>' },
@@ -179,7 +188,7 @@ export function apply(ctx, config) {
   // --- Register a web route for the client button ---
   let disposeRoute = () => {}
   try {
-    disposeRoute = ctx.webServer.register({
+    disposeRoute = webServer.register({
       kind: 'exact',
       path: '/plugin/enhance-prompt',
       handler: async (req, res) => {
@@ -217,12 +226,12 @@ export function apply(ctx, config) {
           const sessionId = parsed.sessionId
           let agent = null
           if (sessionId) {
-            agent = ctx.agents.get(sessionId)
+            agent = agents.get(sessionId)
           }
           if (!agent) {
-            const agents = ctx.agents.list()
-            if (agents.length > 0) {
-              agent = agents[agents.length - 1]
+            const agentList = agents.list()
+            if (agentList.length > 0) {
+              agent = agentList[agentList.length - 1]
             }
           }
 
@@ -251,17 +260,17 @@ export function apply(ctx, config) {
 
 /**
  * Build workspace context: working directory, project info.
- * @param {object} ctx - The Cordis context (for workingDirectory service).
+ * @param {object} workingDirectory - The workingDirectory service (captured at activation).
  * @param {object} agent - The agent whose session provides the workspace.
  */
-function buildWorkspaceContext(ctx, agent) {
+function buildWorkspaceContext(workingDirectory, agent) {
   try {
     const parts = []
 
     // Working directory
     const session = agent?.session
     if (session) {
-      const cwd = ctx.workingDirectory?.get?.(session)
+      const cwd = workingDirectory?.get?.(session)
       if (cwd) {
         parts.push(`Working directory: ${cwd}`)
       }
