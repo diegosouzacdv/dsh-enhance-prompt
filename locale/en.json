@@ -1,0 +1,15 @@
+{
+  "meta": {
+    "title": "Enhance prompt",
+    "description": "Transforms your brief prompt into a detailed, technically precise prompt using AI before you send it. Click the sparkle button in the composer or use /enhance.",
+    "detail": "docs/DETAIL.md"
+  },
+  "ui": {
+    "button.tooltip": "Enhance prompt with additional context",
+    "button.cancel": "Cancel enhancement",
+    "button.label": "Enhance prompt",
+    "error.empty": "Type a prompt first, then click the sparkle button.",
+    "error.failed": "Enhancement failed",
+    "error.noModel": "No LLM provider/model configured."
+  }
+}

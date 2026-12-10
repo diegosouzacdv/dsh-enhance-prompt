@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Main sparkle (4-pointed star) -->
+  <path d="M32 8 L36 24 L52 28 L36 32 L32 48 L28 32 L12 28 L28 24 Z" fill="#60a5fa" opacity="0.9"/>
+  <!-- Small sparkle top-right -->
+  <path d="M48 8 L49.5 13 L54 14.5 L49.5 16 L48 21 L46.5 16 L42 14.5 L46.5 13 Z" fill="#93c5fd" opacity="0.8"/>
+  <!-- Small sparkle bottom-left -->
+  <path d="M16 44 L17.5 49 L22 50.5 L17.5 52 L16 57 L14.5 52 L10 50.5 L14.5 49 Z" fill="#93c5fd" opacity="0.8"/>
+  <!-- Tiny sparkle top-left -->
+  <path d="M14 12 L15 15 L18 16 L15 17 L14 20 L13 17 L10 16 L13 15 Z" fill="#bfdbfe" opacity="0.6"/>
+</svg>

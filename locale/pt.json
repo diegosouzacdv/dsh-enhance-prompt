@@ -1,0 +1,15 @@
+{
+  "meta": {
+    "title": "Aprimorar prompt",
+    "description": "Transforma seu prompt breve em um prompt detalhado e tecnicamente preciso usando IA antes de enviar. Clique no botão de brilho no composer ou use /enhance.",
+    "detail": "docs/DETAIL.md"
+  },
+  "ui": {
+    "button.tooltip": "Aprimorar prompt com contexto adicional",
+    "button.cancel": "Cancelar aprimoramento",
+    "button.label": "Aprimorar prompt",
+    "error.empty": "Digite um prompt primeiro, depois clique no botão de brilho.",
+    "error.failed": "Falha no aprimoramento",
+    "error.noModel": "Nenhum provider/modelo LLM configurado."
+  }
+}
