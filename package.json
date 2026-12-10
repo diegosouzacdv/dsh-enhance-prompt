@@ -1,6 +1,6 @@
 {
   "name": "@diegosouzacdv/dsh-enhance-prompt",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "type": "module",
   "description": "Enhance your prompt with AI-generated technical detail before sending — context-grounded prompt enhancement for DeepSeek Harness",
   "license": "MIT",
@@ -46,7 +46,9 @@
     "@deepseek-ai/cordis": ">=4.0.0"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
