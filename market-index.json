@@ -36,12 +36,10 @@
       },
       "versions": [
         {
-          "version": "1.1.0",
-          "publishTimestamp": 1796932028,
+          "version": "1.1.1",
+          "publishTimestamp": 1796937588,
           "source": {
-            "type": "git",
-            "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt",
-            "commit": "d3423c0ba6be9c434943725c78e1e920e667772b"
+            "type": "npm"
           },
           "engines": {
             "dsh": ">=0.2.0"

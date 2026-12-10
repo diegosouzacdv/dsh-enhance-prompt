@@ -1,22 +1,26 @@
 {
-  "name": "@local/enhance-prompt",
-  "version": "1.1.0",
-  "private": true,
+  "name": "@diegosouzacdv/dsh-enhance-prompt",
+  "version": "1.1.1",
   "type": "module",
-  "description": "Enhance your prompt with AI-generated technical detail before sending",
+  "description": "Enhance your prompt with AI-generated technical detail before sending — context-grounded prompt enhancement for DeepSeek Harness",
   "license": "MIT",
   "author": "Diego Souza <diegosouzacdv>",
   "repository": {
     "type": "git",
     "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt.git"
   },
+  "homepage": "https://github.com/diegosouzacdv/dsh-enhance-prompt",
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
     "prompt-enhancement",
     "ai",
-    "llm"
+    "llm",
+    "context-grounding"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

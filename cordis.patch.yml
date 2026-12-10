@@ -1,4 +1,4 @@
 - insert:
     - id: enhance-prompt
-      name: '@local/enhance-prompt'
+      name: '@diegosouzacdv/dsh-enhance-prompt'
       config: {}
