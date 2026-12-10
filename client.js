@@ -191,18 +191,21 @@ window.__ModuleLoader__.load({
             handleEnhance();
           }
 
-          // Sparkle/wand icon SVG
+          // Sparkle/wand icon SVG — yellow with glow
           var icon = loading
             ? h('svg', {
                 viewBox: '0 0 24 24',
                 width: 16,
                 height: 16,
                 fill: 'none',
-                stroke: 'currentColor',
+                stroke: '#facc15',
                 strokeWidth: 2,
                 strokeLinecap: 'round',
                 strokeLinejoin: 'round',
-                style: { animation: 'enhance-spin 1s linear infinite' },
+                style: {
+                  animation: 'enhance-spin 1s linear infinite',
+                  filter: 'drop-shadow(0 0 4px rgba(250,204,21,0.8))',
+                },
               },
                 h('path', { d: 'M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83' }),
               )
@@ -211,22 +214,37 @@ window.__ModuleLoader__.load({
                 width: 16,
                 height: 16,
                 fill: 'none',
-                stroke: 'currentColor',
+                stroke: '#facc15',
                 strokeWidth: 2,
                 strokeLinecap: 'round',
                 strokeLinejoin: 'round',
+                style: {
+                  filter: 'drop-shadow(0 0 4px rgba(250,204,21,0.6))',
+                },
               },
-                h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z' }),
-                h('path', { d: 'M19 3l0.5 1.5L21 5l-1.5 0.5L19 7l-0.5-1.5L17 5l1.5-0.5L19 3z' }),
-                h('path', { d: 'M5 17l0.5 1.5L7 19l-1.5 0.5L5 21l-0.5-1.5L3 19l1.5-0.5L5 17z' }),
+                h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'rgba(250,204,21,0.3)' }),
+                h('path', { d: 'M19 3l0.5 1.5L21 5l-1.5 0.5L19 7l-0.5-1.5L17 5l1.5-0.5L19 3z', fill: 'rgba(250,204,21,0.2)' }),
+                h('path', { d: 'M5 17l0.5 1.5L7 19l-1.5 0.5L5 21l-0.5-1.5L3 19l1.5-0.5L5 17z', fill: 'rgba(250,204,21,0.2)' }),
               );
+
+          // Neon glow color based on mode
+          var neonColor = detailMode === 'deep' ? '#60a5fa' : '#a78bfa';
+          var neonGlow = detailMode === 'deep'
+            ? '0 0 6px rgba(96,165,250,0.5), 0 0 12px rgba(96,165,250,0.2), inset 0 0 6px rgba(96,165,250,0.1)'
+            : '0 0 6px rgba(167,139,250,0.5), 0 0 12px rgba(167,139,250,0.2), inset 0 0 6px rgba(167,139,250,0.1)';
 
           return h('div', {
             style: {
               display: 'flex',
               alignItems: 'center',
-              gap: 2,
+              gap: 3,
               position: 'relative',
+              padding: '3px 5px',
+              borderRadius: 8,
+              border: '1px solid ' + neonColor,
+              background: 'rgba(15,15,25,0.85)',
+              boxShadow: neonGlow,
+              transition: 'box-shadow 0.3s, border-color 0.3s',
             },
           },
             error ? h('div', {
@@ -234,14 +252,15 @@ window.__ModuleLoader__.load({
                 position: 'absolute',
                 bottom: '100%',
                 right: 0,
-                marginBottom: 6,
-                padding: '4px 8px',
-                borderRadius: 4,
-                fontSize: 12,
+                marginBottom: 8,
+                padding: '4px 10px',
+                borderRadius: 6,
+                fontSize: 11,
                 whiteSpace: 'nowrap',
-                background: 'var(--dsw-alias-danger-bg, #3d1f1f)',
-                color: 'var(--dsw-alias-danger-fg, #f87171)',
-                border: '1px solid var(--dsw-alias-danger-border, #7f1d1d)',
+                background: 'rgba(30,10,10,0.95)',
+                color: '#f87171',
+                border: '1px solid rgba(248,113,113,0.4)',
+                boxShadow: '0 0 8px rgba(248,113,113,0.3)',
                 zIndex: 10,
                 pointerEvents: 'none',
               },
@@ -253,8 +272,8 @@ window.__ModuleLoader__.load({
                 setDetailMode(detailMode === 'deep' ? 'quick' : 'deep');
               },
               title: detailMode === 'deep'
-                ? 'Modo: Profundo (contexto completo). Clique para modo Rápido.'
-                : 'Modo: Rápido (sem contexto). Clique para modo Profundo.',
+                ? 'Mode: Deep (full context grounding). Click to switch to Quick.'
+                : 'Mode: Quick (fast, no context). Click to switch to Deep.',
               'aria-label': 'Toggle enhancement detail level',
               style: {
                 display: 'flex',
@@ -262,57 +281,59 @@ window.__ModuleLoader__.load({
                 justifyContent: 'center',
                 width: 20,
                 height: 20,
-                borderRadius: 4,
-                border: '1px solid ' + (detailMode === 'deep'
-                  ? 'var(--dsw-alias-accent-fg, #60a5fa)'
-                  : 'var(--dsw-alias-border, #444)'),
+                borderRadius: 5,
+                border: '1px solid ' + (detailMode === 'deep' ? '#60a5fa' : '#a78bfa'),
                 background: detailMode === 'deep'
-                  ? 'var(--dsw-alias-accent-bg, rgba(96,165,250,0.15))'
-                  : 'transparent',
-                color: detailMode === 'deep'
-                  ? 'var(--dsw-alias-accent-fg, #60a5fa)'
-                  : 'var(--dsw-alias-fg-muted, #888)',
+                  ? 'rgba(96,165,250,0.15)'
+                  : 'rgba(167,139,250,0.15)',
+                color: detailMode === 'deep' ? '#60a5fa' : '#a78bfa',
                 cursor: 'pointer',
                 fontSize: 10,
                 fontWeight: 700,
                 fontFamily: 'monospace',
                 padding: 0,
                 lineHeight: 1,
-                transition: 'all 0.15s',
+                transition: 'all 0.2s',
+                boxShadow: detailMode === 'deep'
+                  ? '0 0 4px rgba(96,165,250,0.4)'
+                  : '0 0 4px rgba(167,139,250,0.4)',
               },
             }, detailMode === 'deep' ? 'D' : 'Q'),
 
+            // Enhance button
             h('button', {
               onClick: handleClick,
               disabled: !canEnhance && !loading,
-              title: loading ? 'Cancel enhancement' : 'Enhance prompt with additional context',
-              'aria-label': loading ? 'Cancel enhancement' : 'Enhance prompt with additional context',
+              title: loading
+                ? 'Cancel enhancement'
+                : detailMode === 'deep'
+                  ? 'Enhance prompt (Deep: full context grounding)'
+                  : 'Enhance prompt (Quick: fast expansion)',
+              'aria-label': loading ? 'Cancel enhancement' : 'Enhance prompt',
               style: {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: 28,
-                height: 28,
+                width: 24,
+                height: 24,
                 borderRadius: 6,
                 border: 'none',
                 background: 'transparent',
-                color: loading
-                  ? 'var(--dsw-alias-accent-fg, #60a5fa)'
-                  : canEnhance
-                    ? 'var(--dsw-alias-fg, #e5e5e5)'
-                    : 'var(--dsw-alias-fg-muted, #666)',
+                color: '#facc15',
                 cursor: canEnhance || loading ? 'pointer' : 'default',
-                opacity: canEnhance || loading ? 1 : 0.5,
-                transition: 'opacity 0.15s, color 0.15s',
+                opacity: canEnhance || loading ? 1 : 0.4,
+                transition: 'opacity 0.15s, transform 0.15s',
                 padding: 0,
               },
               onMouseEnter: function(e) {
                 if (canEnhance || loading) {
-                  e.currentTarget.style.background = 'var(--dsw-alias-hover-bg, rgba(255,255,255,0.08))';
+                  e.currentTarget.style.background = 'rgba(250,204,21,0.1)';
+                  e.currentTarget.style.transform = 'scale(1.1)';
                 }
               },
               onMouseLeave: function(e) {
                 e.currentTarget.style.background = 'transparent';
+                e.currentTarget.style.transform = 'scale(1)';
               },
             }, icon),
 
