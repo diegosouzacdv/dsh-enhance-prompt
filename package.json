@@ -21,6 +21,10 @@
   "publishConfig": {
     "access": "public"
   },
+  "scripts": {
+    "prepublishOnly": "npm version patch --no-git-tag-version",
+    "release": "npm publish && git add package.json && git commit -m \"chore: bump to v$(node -p \"require('./package.json').version\")\" && git push"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
