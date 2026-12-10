@@ -48,6 +48,13 @@ Then add debugging context and instructions AROUND it. Never remove, summarize, 
 
 export const inject = ['commands', 'llm', 'webServer', 'agents', 'workingDirectory']
 
+// --- Production limits ---
+const MAX_PROMPT_LENGTH = 10000       // Max chars for input prompt
+const MAX_BODY_SIZE = 100 * 1024      // Max HTTP body size (100 KB)
+const LLM_TIMEOUT_MS = 120000         // 2 min timeout for LLM stream
+const RATE_LIMIT_MS = 3000            // Min 3s between enhancement requests
+let lastRequestTime = 0               // Rate limiter state
+
 export function apply(ctx, config) {
   // Capture service references at activation time (context is active here).
   // HTTP request handlers run outside the active Cordis context,
@@ -67,20 +74,34 @@ export function apply(ctx, config) {
 
   /**
    * Core enhancement logic: takes text, calls LLM, returns enhanced text.
-   * @param {string} text - The prompt to enhance.
-   * @param {object} agent - The agent for model selection and context.
-   * @param {AbortSignal} signal - Optional abort signal.
-   * @param {string|null} overrideDetailLevel - Optional per-request override ('quick'|'deep').
+   * Includes timeout, input sanitization, and rate limiting.
    */
   async function enhanceText(text, agent, signal, overrideDetailLevel) {
-    // Resolve detail level: per-request override → config → default 'deep'
+    // --- Input sanitization ---
+    let sanitized = (text || '').trim()
+    if (!sanitized) {
+      throw new Error('No text provided.')
+    }
+    if (sanitized.length > MAX_PROMPT_LENGTH) {
+      sanitized = sanitized.slice(0, MAX_PROMPT_LENGTH) + '\n…[truncated — prompt exceeded ' + MAX_PROMPT_LENGTH + ' chars]'
+    }
+
+    // --- Rate limiting ---
+    const now = Date.now()
+    if (now - lastRequestTime < RATE_LIMIT_MS) {
+      const waitSec = Math.ceil((RATE_LIMIT_MS - (now - lastRequestTime)) / 1000)
+      throw new Error(`Rate limited. Wait ${waitSec}s before enhancing again.`)
+    }
+    lastRequestTime = now
+
+    // --- Resolve detail level ---
     const effectiveLevel = overrideDetailLevel || detailLevel
     const effectiveQuick = effectiveLevel === 'quick'
     const effectiveSystemPrompt = config.systemPrompt || (effectiveQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT)
     const effectiveIncludeContext = effectiveQuick ? false : (config.includeContext !== false)
     const effectiveMaxContext = config.maxContextMessages || (effectiveQuick ? 3 : 10)
 
-    // Resolve provider and model: config override → session selection → error
+    // --- Resolve provider and model ---
     const selection = agent?.model?.current?.()
     const provider = config.provider || selection?.provider
     const model = config.model || selection?.model
@@ -89,10 +110,9 @@ export function apply(ctx, config) {
       throw new Error('No LLM provider/model configured. Ensure the session has a model selected.')
     }
 
-    // Build messages array
+    // --- Build messages array ---
     const messages = []
 
-    // System prompt
     messages.push({
       role: 'system',
       content: [{ type: 'text', text: effectiveSystemPrompt }],
@@ -102,13 +122,11 @@ export function apply(ctx, config) {
     if (effectiveIncludeContext && agent) {
       const contextParts = []
 
-      // Workspace context
       const workspaceCtx = buildWorkspaceContext(workingDirectory, agent)
       if (workspaceCtx) {
         contextParts.push(workspaceCtx)
       }
 
-      // Conversation context
       const conversationCtx = buildConversationContext(agent, effectiveMaxContext)
       if (conversationCtx) {
         contextParts.push(conversationCtx)
@@ -125,30 +143,44 @@ export function apply(ctx, config) {
       }
     }
 
-    // User's prompt to enhance
     messages.push({
       role: 'user',
-      content: [{ type: 'text', text }],
+      content: [{ type: 'text', text: sanitized }],
     })
 
-    // Stream the LLM response
+    // --- Stream the LLM response with timeout ---
+    const timeoutController = new AbortController()
+    const timeoutId = setTimeout(() => timeoutController.abort(), LLM_TIMEOUT_MS)
+
+    // Combine external signal with timeout signal
+    const combinedSignal = signal || timeoutController.signal
+
     let enhanced = ''
-    for await (const chunk of llm.stream({
-      provider,
-      model,
-      messages,
-      signal,
-    })) {
-      if (signal?.aborted) break
-      if (chunk.type === 'text-delta' && chunk.text) {
-        enhanced += chunk.text
-      }
-      if (chunk.type === 'finish') {
-        if (chunk.failure) {
-          throw new Error(chunk.failure.message || chunk.failure.code || 'LLM request failed')
+    try {
+      for await (const chunk of llm.stream({
+        provider,
+        model,
+        messages,
+        signal: combinedSignal,
+      })) {
+        if (combinedSignal?.aborted) {
+          if (timeoutController.signal.aborted && !signal?.aborted) {
+            throw new Error(`LLM request timed out after ${LLM_TIMEOUT_MS / 1000}s.`)
+          }
+          break
         }
-        break
+        if (chunk.type === 'text-delta' && chunk.text) {
+          enhanced += chunk.text
+        }
+        if (chunk.type === 'finish') {
+          if (chunk.failure) {
+            throw new Error(chunk.failure.message || chunk.failure.code || 'LLM request failed')
+          }
+          break
+        }
       }
+    } finally {
+      clearTimeout(timeoutId)
     }
 
     const result = enhanced.trim()
@@ -193,14 +225,51 @@ export function apply(ctx, config) {
       path: '/plugin/enhance-prompt',
       handler: async (req, res) => {
         try {
+          // --- CORS headers ---
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+
+          // Handle CORS preflight
+          if (req.method === 'OPTIONS') {
+            res.writeHead(204)
+            res.end()
+            return
+          }
+
+          // Only accept POST
           if (req.method !== 'POST') {
             res.writeHead(405, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ error: 'Method not allowed' }))
             return
           }
 
+          // --- Content-Type validation ---
+          const contentType = (req.headers['content-type'] || '').toLowerCase()
+          if (!contentType.includes('application/json')) {
+            res.writeHead(415, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Content-Type must be application/json' }))
+            return
+          }
+
+          // --- Body size limit (DoS protection) ---
+          const contentLength = parseInt(req.headers['content-length'] || '0', 10)
+          if (contentLength > MAX_BODY_SIZE) {
+            res.writeHead(413, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: `Request body too large (max ${MAX_BODY_SIZE / 1024} KB)` }))
+            return
+          }
+
+          // Read request body with size guard
           let body = ''
+          let bodySize = 0
           for await (const chunk of req) {
+            bodySize += chunk.length
+            if (bodySize > MAX_BODY_SIZE) {
+              res.writeHead(413, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: `Request body too large (max ${MAX_BODY_SIZE / 1024} KB)` }))
+              return
+            }
             body += chunk
           }
 
@@ -233,6 +302,13 @@ export function apply(ctx, config) {
             if (agentList.length > 0) {
               agent = agentList[agentList.length - 1]
             }
+          }
+
+          // No active session/agent — cannot resolve model
+          if (!agent) {
+            res.writeHead(409, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'No active session found. Open a session and select a model first.' }))
+            return
           }
 
           const result = await enhanceText(text, agent, undefined, requestDetailLevel)

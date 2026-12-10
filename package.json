@@ -1,9 +1,22 @@
 {
   "name": "@local/enhance-prompt",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Enhance your prompt with AI-generated technical detail before sending",
+  "license": "MIT",
+  "author": "Diego Souza <diegosouzacdv>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt.git"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "prompt-enhancement",
+    "ai",
+    "llm"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -16,7 +29,10 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
