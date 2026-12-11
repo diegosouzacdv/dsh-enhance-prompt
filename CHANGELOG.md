@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-11
+
+### Added
+- **Auto-correction / dynamic branching**: the host now watches `tool/call` events with error markers (`isError`, `status:'error'`, `result.error`) and `agent/error` events; when a session has an active plan, it auto-injects pending `Debug: ...` tasks (orange, `auto` chip, capped at 3 per plan, deduplicated)
+- **Time estimates**: the LLM now returns `estimate` (minutes, 1–480) per task; the panel shows `~Xm` per task and `~Ym` total in the header; exports include estimates
+- **Task-symbol toggle**: the Task Plan on/off button in the neon card now uses a real checklist/task glyph (green when ON)
+
+### Improved (from official DSH docs: todo subsystem, system-prompt, context, hooks)
+- Live tracking now folds the authoritative `todo/write` snapshot event in addition to `tool/call` (instant mirror), per the `@deepseek-ai/dsh-tool-todo` contract
+- Task Management instructions now state the whole-list-replacement contract explicitly and the safe single-`in_progress` discipline
+
 ## [1.2.2] - 2026-12-11
 
 ### Added

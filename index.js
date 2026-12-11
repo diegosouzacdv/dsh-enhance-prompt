@@ -58,7 +58,7 @@ function taskListSuffix(quick) {
 TASK LIST REQUIREMENT (mandatory final output step):
 After the enhanced prompt text, on a new line, append EXACTLY this block and nothing else after it:
 <task_list>
-{"tasks":[{"id":"T1","content":"...","weight":1,"dependsOn":[]}]}
+{"tasks":[{"id":"T1","content":"...","weight":1,"estimate":15,"dependsOn":[]}]}
 </task_list>
 Rules for the task list:
 - ${quick
@@ -67,6 +67,7 @@ Rules for the task list:
 - id: sequential "T1", "T2", ...
 - content: imperative, max ~12 words, SAME LANGUAGE as the enhanced prompt.
 - weight: integer 1-5 estimating relative effort/complexity of the task.
+- estimate: integer minutes you expect this task to take for a competent developer (1-480).
 - dependsOn: array of task ids that must complete before this one (empty array if none).
 - If the user input is a trivial question or small talk (not a work request), output <task_list>{"tasks":[]}</task_list>.
 - The block must be valid JSON inside the tags. No comments, no trailing commas.`
@@ -81,7 +82,7 @@ function taskManagementSection(tasks) {
   return `
 
 ## Task Management
-Track this exact task list with the todo_write tool: create all tasks at the start, mark each one in_progress when you begin it and completed as soon as it is done. If the plan needs to change (errors, new discoveries), update the todo list with todo_write instead of abandoning it.
+Track this exact task list with the todo_write tool. Every todo_write call REPLACES the whole list, so always send the complete array. Create all tasks at the start, keep at most one task in_progress at a time, mark each one completed as soon as it is done, and never drop a task unless its work is truly finished or cancelled. If the plan needs to change (errors, new discoveries), update the todo list with todo_write instead of abandoning it.
 ${lines}`
 }
 
@@ -124,42 +125,82 @@ export function apply(ctx, config) {
   const includeContext = isQuick ? false : (config.includeContext !== false)
   const maxContextMessages = config.maxContextMessages || (isQuick ? 3 : 10)
 
-  // --- Live tracking: fold todo_write tool calls from every session log ---
-  // Session events of type `tool/call` carry { name, arguments }; when the
-  // executing model maintains its todo list, we mirror it into todoState so
-  // the client panel marks pending -> in_progress -> completed in real time.
+  // --- Live tracking: fold todo state + auto-correction from session logs ---
+  // Sources (all fire-and-forget, fully guarded):
+  //  - `tool/call` with name todo_write  -> instant status mirror (pre-commit)
+  //  - `todo/write` snapshot event       -> authoritative committed list
+  //  - `tool/call` with error markers    -> auto-inject a Debug task (max 3)
+  //  - `agent/error`                     -> auto-inject a Debug task
   let disposeEventListener = () => {}
+  let disposeErrorListener = () => {}
+
+  function foldTodosInto(sid, rawTodos) {
+    if (!sid || !Array.isArray(rawTodos)) return
+    const todos = rawTodos.slice(0, 60).map((t, i) => ({
+      id: 'L' + (i + 1),
+      content: String(t?.content ?? '').slice(0, 300),
+      status: t?.status === 'completed' ? 'completed'
+        : t?.status === 'in_progress' ? 'in_progress'
+        : 'pending',
+    }))
+    const prev = todoState.get(sid)
+    todoState.set(sid, {
+      planId: prev?.planId || Date.now(),
+      rev: prev?.rev || Date.now(),
+      mode: prev?.mode || 'deep',
+      tasks: prev?.tasks || [],
+      todos,
+      source: 'live',
+      updatedAt: Date.now(),
+    })
+    pruneTodoState()
+  }
+
+  function injectDebugTask(sid, label) {
+    const state = todoState.get(sid)
+    if (!state || !Array.isArray(state.todos) || state.todos.length === 0) return
+    const content = 'Debug: ' + label
+    if (state.todos.some((t) => normContent(t.content) === normContent(content))) return
+    if (state.todos.filter((t) => t.auto).length >= 3) return // cap auto-branching
+    state.todos = state.todos.concat([{
+      id: 'D' + (state.todos.length + 1),
+      content,
+      status: 'pending',
+      auto: true,
+    }])
+    state.updatedAt = Date.now()
+  }
+
   try {
     const off = ctx.on('session/event', (session, event) => {
       try {
-        if (!event || event.type !== 'tool/call') return
-        const data = event.data || {}
-        if (data.name !== 'todo_write') return
-        let args = data.arguments
-        if (typeof args === 'string') {
-          try { args = JSON.parse(args) } catch { return }
-        }
-        if (!args || !Array.isArray(args.todos)) return
+        if (!event) return
         const sid = session?.id
         if (!sid) return
-        const todos = args.todos.slice(0, 60).map((t, i) => ({
-          id: 'L' + (i + 1),
-          content: String(t?.content ?? '').slice(0, 300),
-          status: t?.status === 'completed' ? 'completed'
-            : t?.status === 'in_progress' ? 'in_progress'
-            : 'pending',
-        }))
-        const prev = todoState.get(sid)
-        todoState.set(sid, {
-          planId: prev?.planId || Date.now(),
-          rev: prev?.rev || Date.now(),
-          mode: prev?.mode || 'deep',
-          tasks: prev?.tasks || [],
-          todos,
-          source: 'live',
-          updatedAt: Date.now(),
-        })
-        pruneTodoState()
+
+        // 1) todo_write tool call (instant mirror)
+        if (event.type === 'tool/call') {
+          const data = event.data || {}
+          if (data.name === 'todo_write') {
+            let args = data.arguments
+            if (typeof args === 'string') {
+              try { args = JSON.parse(args) } catch { return }
+            }
+            if (args && Array.isArray(args.todos)) foldTodosInto(sid, args.todos)
+            return
+          }
+          // 2) failed tool call -> auto-correction branch
+          if (toolCallFailed(data)) {
+            injectDebugTask(sid, 'fix failing ' + (data.name || 'tool') + ' call')
+          }
+          return
+        }
+
+        // 3) committed todo/write snapshot (authoritative)
+        if (event.type === 'todo/write') {
+          const raw = event.data?.todos ?? event.todos
+          foldTodosInto(sid, raw)
+        }
       } catch {
         // Never break the session feed because of panel bookkeeping.
       }
@@ -167,6 +208,20 @@ export function apply(ctx, config) {
     if (typeof off === 'function') disposeEventListener = off
   } catch (err) {
     console.warn('[enhance-prompt] session/event listener failed:', err?.message)
+  }
+
+  // 4) agent step/turn errors -> auto-correction branch
+  try {
+    const offErr = ctx.on('agent/error', (payload) => {
+      try {
+        const sid = payload?.agent?.session?.id
+        if (!sid) return
+        injectDebugTask(sid, 'investigate agent error (turn ' + (payload?.turn ?? '?') + ')')
+      } catch { /* ignore */ }
+    })
+    if (typeof offErr === 'function') disposeErrorListener = offErr
+  } catch (err) {
+    console.warn('[enhance-prompt] agent/error listener failed:', err?.message)
   }
 
   /**
@@ -506,8 +561,20 @@ export function apply(ctx, config) {
     disposeCommand()
     disposeRoute()
     disposeEventListener()
+    disposeErrorListener()
     todoState.clear()
   }
+}
+
+/** Whether a `tool/call` event data records a failure (shapes hosts use). */
+function toolCallFailed(d) {
+  if (!d || typeof d !== 'object') return false
+  if (d.isError === true) return true
+  if (d.error !== undefined && d.error !== null && d.error !== false) return true
+  if (d.status === 'error') return true
+  const result = d.result
+  if (result && typeof result === 'object' && result.error !== undefined && result.error !== null && result.error !== false) return true
+  return false
 }
 
 /** Normalize task content for dedup/matching. */
@@ -578,6 +645,7 @@ function parseTaskList(raw) {
           id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : 'T' + (i + 1),
           content: t.content.trim().slice(0, 300),
           weight: Number.isFinite(t.weight) ? Math.min(5, Math.max(1, Math.round(t.weight))) : 1,
+          estimate: Number.isFinite(t.estimate) ? Math.min(480, Math.max(1, Math.round(t.estimate))) : null,
           dependsOn: Array.isArray(t.dependsOn)
             ? t.dependsOn.filter((d) => typeof d === 'string').slice(0, 5)
             : [],

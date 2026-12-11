@@ -184,19 +184,22 @@ window.__ModuleLoader__.load({
                 content: td.content,
                 status: td.status,
                 weight: match ? match.weight : 1,
+                estimate: match ? match.estimate : null,
                 dependsOn: match ? match.dependsOn : [],
+                auto: /^debug:/i.test(td.content),
               };
             });
           } else {
             rows = planTasks.map(function(t) {
-              return { id: t.id, content: t.content, status: 'pending', weight: t.weight || 1, dependsOn: t.dependsOn || [] };
+              return { id: t.id, content: t.content, status: 'pending', weight: t.weight || 1, estimate: t.estimate || null, dependsOn: t.dependsOn || [], auto: false };
             });
           }
 
-          // Weighted progress.
-          var totalW = 0, doneW = 0, doneCount = 0, inProgress = 0;
+          // Weighted progress + total time estimate.
+          var totalW = 0, doneW = 0, doneCount = 0, inProgress = 0, totalEst = 0;
           for (var r = 0; r < rows.length; r++) {
             totalW += rows[r].weight;
+            if (rows[r].estimate) totalEst += rows[r].estimate;
             if (rows[r].status === 'completed') { doneW += rows[r].weight; doneCount++; }
             else if (rows[r].status === 'in_progress') inProgress++;
           }
@@ -242,7 +245,9 @@ window.__ModuleLoader__.load({
               var row = rows[i];
               var box = row.status === 'completed' ? '[x]' : row.status === 'in_progress' ? '[~]' : '[ ]';
               var deps = row.dependsOn && row.dependsOn.length ? ' _(after ' + row.dependsOn.join(', ') + ')_' : '';
-              lines.push('- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`');
+              var est = row.estimate ? ' `~' + row.estimate + 'm`' : '';
+              var auto = row.auto ? ' _[auto-debug]_' : '';
+              lines.push('- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`' + est + auto);
             }
             downloadFile('task-plan.md', lines.join('\n'), 'text/markdown');
           }
@@ -328,7 +333,7 @@ window.__ModuleLoader__.load({
                   transition: 'width 0.5s ease',
                 } })),
               h('span', { style: { fontFamily: 'monospace', fontSize: 9, color: '#94a3b8', whiteSpace: 'nowrap', flexShrink: 0 } },
-                doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%'),
+                doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], accent),
               iconBtn('clear', 'Clear all tasks (cancel this development)', clearAll, '⌫', '#f87171'),
               iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
@@ -341,6 +346,7 @@ window.__ModuleLoader__.load({
             expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '2px 8px 6px', borderTop: '1px solid rgba(148,163,184,0.1)' } },
               rows.map(function(row, idx) {
                 var deps = row.dependsOn || [];
+                var isAuto = !!row.auto;
                 var blocked = deps.some(function(d) {
                   for (var i = 0; i < rows.length; i++) {
                     if (rows[i].id === d && rows[i].status !== 'completed') return true;
@@ -353,7 +359,7 @@ window.__ModuleLoader__.load({
                     display: 'flex', alignItems: 'flex-start', gap: 6,
                     padding: '2px 0',
                     marginLeft: deps.length ? 8 : 0,
-                    borderLeft: deps.length ? '2px solid rgba(96,165,250,0.3)' : '2px solid transparent',
+                    borderLeft: deps.length ? '2px solid rgba(96,165,250,0.3)' : isAuto ? '2px solid rgba(251,146,60,0.5)' : '2px solid transparent',
                     opacity: row.status === 'pending' && blocked ? 0.5 : 1,
                     transition: 'opacity 0.3s',
                   },
@@ -363,15 +369,23 @@ window.__ModuleLoader__.load({
                     style: {
                       flex: 1, lineHeight: 1.4, fontSize: 11,
                       textDecoration: row.status === 'completed' ? 'line-through' : 'none',
-                      color: row.status === 'completed' ? '#64748b' : row.status === 'in_progress' ? '#fde68a' : '#e2e8f0',
+                      color: row.status === 'completed' ? '#64748b' : isAuto ? '#fdba74' : row.status === 'in_progress' ? '#fde68a' : '#e2e8f0',
                     },
                   },
-                    h('span', { style: { fontFamily: 'monospace', fontSize: 9, color: accent, marginRight: 5 } }, row.id),
-                    row.content),
+                    h('span', { style: { fontFamily: 'monospace', fontSize: 9, color: isAuto ? '#fb923c' : accent, marginRight: 5 } }, row.id),
+                    row.content,
+                    isAuto ? h('span', {
+                      title: 'Auto-injected by error detection',
+                      style: { fontFamily: 'monospace', fontSize: 8, color: '#fb923c', background: 'rgba(251,146,60,0.12)', border: '1px solid rgba(251,146,60,0.3)', borderRadius: 3, padding: '0 3px', marginLeft: 5, whiteSpace: 'nowrap' },
+                    }, 'auto') : null),
                   deps.length ? h('span', {
                     title: 'Depends on: ' + deps.join(', '),
                     style: { fontFamily: 'monospace', fontSize: 8, color: '#7dd3fc', background: 'rgba(125,211,252,0.1)', border: '1px solid rgba(125,211,252,0.2)', borderRadius: 3, padding: '0 3px', whiteSpace: 'nowrap', flexShrink: 0, marginTop: 1 },
                   }, '⇠' + deps.join(',')) : null,
+                  row.estimate ? h('span', {
+                    title: 'Estimated ~' + row.estimate + ' min',
+                    style: { fontFamily: 'monospace', fontSize: 8, color: '#94a3b8', flexShrink: 0, marginTop: 2 },
+                  }, '~' + row.estimate + 'm') : null,
                   h('span', {
                     title: 'Effort weight ' + row.weight + '/5',
                     style: { fontFamily: 'monospace', fontSize: 8, color: '#475569', flexShrink: 0, marginTop: 2, letterSpacing: '-1px' },
@@ -715,18 +729,24 @@ window.__ModuleLoader__.load({
                 boxShadow: taskPlanOn ? '0 0 4px rgba(74,222,128,0.4)' : 'none',
               },
             },
+              // Task/checklist glyph
               h('svg', {
                 viewBox: '0 0 12 12',
                 width: 12,
                 height: 12,
                 fill: 'none',
                 stroke: taskPlanOn ? '#4ade80' : '#64748b',
-                strokeWidth: 1.4,
+                strokeWidth: 1.2,
                 strokeLinecap: 'round',
                 strokeLinejoin: 'round',
               },
-                h('rect', { x: 1, y: 1, width: 10, height: 10, rx: 2 }),
-                taskPlanOn ? h('path', { d: 'M3.4 6.2l1.9 1.9 3.3-3.8' }) : null,
+                h('rect', { x: 0.6, y: 0.6, width: 3.2, height: 3.2, rx: 0.7 }),
+                h('path', { d: 'M5.6 2.2h5.8' }),
+                h('rect', { x: 0.6, y: 4.4, width: 3.2, height: 3.2, rx: 0.7 }),
+                h('path', { d: 'M5.6 6h5.8' }),
+                h('rect', { x: 0.6, y: 8.2, width: 3.2, height: 3.2, rx: 0.7 }),
+                h('path', { d: 'M5.6 9.8h5.8' }),
+                taskPlanOn ? h('path', { d: 'M1.3 2.3l0.8 0.8 1.5-1.6' }) : null,
               ),
             ),
 
