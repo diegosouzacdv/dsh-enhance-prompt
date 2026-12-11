@@ -69,6 +69,17 @@ window.__ModuleLoader__.load({
           } catch (e) { /* ignore */ }
         }
 
+        // ---------- Task Plan on/off preference (persisted) ----------
+        var TASKPLAN_KEY = 'dsh-enhance-prompt-taskplan';
+        var TASKPLAN_EVENT = 'dsh-enhance-prompt-taskplan-change';
+        function isTaskPlanEnabled() {
+          try { return localStorage.getItem(TASKPLAN_KEY) !== '0'; } catch (e) { return true; }
+        }
+        function setTaskPlanEnabled(v) {
+          try { localStorage.setItem(TASKPLAN_KEY, v ? '1' : '0'); } catch (e) { /* ignore */ }
+          try { window.dispatchEvent(new CustomEvent(TASKPLAN_EVENT)); } catch (e) { /* ignore */ }
+        }
+
         // ---------- Layout preference (persisted) ----------
         var LAYOUT_KEY = 'dsh-enhance-prompt-task-layout';
         var LAYOUTS = ['bottom', 'right-bottom', 'right-top', 'left-top', 'left-bottom'];
@@ -107,6 +118,15 @@ window.__ModuleLoader__.load({
           var expandedOverride = ex[0], setExpandedOverride = ex[1];
           var ly = React.useState(getLayout());
           var layout = ly[0], setLayoutState = ly[1];
+          var tp = React.useState(isTaskPlanEnabled());
+          var taskPlanOn = tp[0], setTaskPlanOn = tp[1];
+
+          // Follow the Task Plan toggle from the composer card.
+          React.useEffect(function() {
+            function onToggle() { setTaskPlanOn(isTaskPlanEnabled()); }
+            window.addEventListener(TASKPLAN_EVENT, onToggle);
+            return function() { window.removeEventListener(TASKPLAN_EVENT, onToggle); };
+          }, []);
 
           // Poll the Host for this session's Task Plan (strict per-session).
           React.useEffect(function() {
@@ -139,6 +159,7 @@ window.__ModuleLoader__.load({
             setLayoutState(next);
           }
 
+          if (!taskPlanOn) return null;
           if (!state || dismissedRev === state.rev) return null;
 
           var planTasks = state.tasks || [];
@@ -209,6 +230,12 @@ window.__ModuleLoader__.load({
             });
           }
 
+          function clearAll() {
+            fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
+              .catch(function() { /* ignore */ });
+            setState(null);
+          }
+
           function exportMd() {
             var lines = ['# Task Plan', '', '- Mode: ' + (state.mode || 'deep'), '- Session: ' + (sessionId || '?'), '- Exported: ' + new Date().toISOString(), '- Progress: ' + doneCount + '/' + rows.length + ' tasks, ' + pct + '% weighted', ''];
             for (var i = 0; i < rows.length; i++) {
@@ -273,6 +300,7 @@ window.__ModuleLoader__.load({
             if (layout === 'left-top') { panelStyle.left = 14; panelStyle.top = 56; }
           } else {
             panelStyle.margin = '6px 0 2px';
+            panelStyle.width = '100%';
           }
 
           var listMaxHeight = isSide ? 'calc(min(62vh, 500px) - 30px)' : 150;
@@ -302,6 +330,7 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontFamily: 'monospace', fontSize: 9, color: '#94a3b8', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%'),
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], accent),
+              iconBtn('clear', 'Clear all tasks (cancel this development)', clearAll, '⌫', '#f87171'),
               iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
               iconBtn('export-json', 'Export task log as JSON', exportJson, '{}'),
               iconBtn('toggle', expanded ? 'Collapse task list' : 'Expand task list', function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
@@ -351,7 +380,8 @@ window.__ModuleLoader__.load({
               })) : null,
 
             h('style', null,
-              '@keyframes enhance-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.85); } }'),
+              '@keyframes enhance-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.85); } }' +
+              '[data-composer-dock]{flex-wrap:wrap !important;}'),
           );
 
           // Floating layouts portal to body when react-dom is available
@@ -359,7 +389,9 @@ window.__ModuleLoader__.load({
           if (isSide && ReactDOM && ReactDOM.createPortal) {
             return ReactDOM.createPortal(panel, document.body);
           }
-          return panel;
+          if (isSide) return panel;
+          // Bottom layout: own full-width row below the composer info row.
+          return h('div', { style: { width: '100%', order: 99, display: 'flex' } }, panel);
         }
 
         function EnhancePromptButton(props) {
@@ -372,6 +404,7 @@ window.__ModuleLoader__.load({
           const [error, setError] = React.useState(null);
           const [hasDraft, setHasDraft] = React.useState(false);
           const [detailMode, setDetailMode] = React.useState('deep'); // 'quick' or 'deep'
+          const [taskPlanOn, setTaskPlanOn] = React.useState(isTaskPlanEnabled());
           const abortRef = React.useRef(null);
 
           // Watch the editor for draft changes via MutationObserver
@@ -449,6 +482,7 @@ window.__ModuleLoader__.load({
                   text: draft,
                   sessionId: sessionId,
                   detailLevel: detailMode,
+                  taskPlan: taskPlanOn,
                 }),
                 signal: controller.signal,
               });
@@ -653,6 +687,48 @@ window.__ModuleLoader__.load({
                 e.currentTarget.style.transform = 'scale(1)';
               },
             }, icon),
+
+            // Task Plan toggle: ON (green) / OFF (gray)
+            h('button', {
+              onClick: function() {
+                var next = !taskPlanOn;
+                setTaskPlanOn(next);
+                setTaskPlanEnabled(next);
+              },
+              title: taskPlanOn
+                ? 'Task Plan: ON — enhancements create/update a live task list. Click to disable.'
+                : 'Task Plan: OFF — enhancements only rewrite the prompt. Click to enable.',
+              'aria-label': 'Toggle Task Plan',
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 20,
+                height: 20,
+                borderRadius: 5,
+                border: '1px solid ' + (taskPlanOn ? '#4ade80' : '#475569'),
+                background: taskPlanOn ? 'rgba(74,222,128,0.12)' : 'rgba(71,85,105,0.12)',
+                color: taskPlanOn ? '#4ade80' : '#64748b',
+                cursor: 'pointer',
+                padding: 0,
+                transition: 'all 0.2s',
+                boxShadow: taskPlanOn ? '0 0 4px rgba(74,222,128,0.4)' : 'none',
+              },
+            },
+              h('svg', {
+                viewBox: '0 0 12 12',
+                width: 12,
+                height: 12,
+                fill: 'none',
+                stroke: taskPlanOn ? '#4ade80' : '#64748b',
+                strokeWidth: 1.4,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+              },
+                h('rect', { x: 1, y: 1, width: 10, height: 10, rx: 2 }),
+                taskPlanOn ? h('path', { d: 'M3.4 6.2l1.9 1.9 3.3-3.8' }) : null,
+              ),
+            ),
 
             h('style', null,
               '@keyframes enhance-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }'

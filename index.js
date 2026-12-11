@@ -173,7 +173,7 @@ export function apply(ctx, config) {
    * Core enhancement logic: takes text, calls LLM, returns enhanced text.
    * Includes timeout, input sanitization, and rate limiting.
    */
-  async function enhanceText(text, agent, signal, overrideDetailLevel) {
+  async function enhanceText(text, agent, signal, overrideDetailLevel, taskPlanEnabled) {
     // --- Input sanitization ---
     let sanitized = (text || '').trim()
     if (!sanitized) {
@@ -197,6 +197,8 @@ export function apply(ctx, config) {
     const effectiveSystemPrompt = config.systemPrompt || (effectiveQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT)
     const effectiveIncludeContext = effectiveQuick ? false : (config.includeContext !== false)
     const effectiveMaxContext = config.maxContextMessages || (effectiveQuick ? 3 : 10)
+    // Task Plan can be disabled per request (client toggle) — classic behavior.
+    const effectiveTaskPlan = taskPlanEnabled !== false
 
     // --- Resolve provider and model ---
     const selection = agent?.model?.current?.()
@@ -212,7 +214,7 @@ export function apply(ctx, config) {
 
     messages.push({
       role: 'system',
-      content: [{ type: 'text', text: effectiveSystemPrompt + taskListSuffix(effectiveQuick) }],
+      content: [{ type: 'text', text: effectiveSystemPrompt + (effectiveTaskPlan ? taskListSuffix(effectiveQuick) : '') }],
     })
 
     // Build context from session and workspace (skipped in quick mode)
@@ -286,7 +288,7 @@ export function apply(ctx, config) {
     }
 
     // --- Parse and strip the <task_list> block (graceful fallback) ---
-    const parsedResult = parseTaskList(raw)
+    const parsedResult = effectiveTaskPlan ? parseTaskList(raw) : { text: raw, tasks: [] }
     const cleanText = parsedResult.text
     const tasks = parsedResult.tasks
 
@@ -333,7 +335,7 @@ export function apply(ctx, config) {
         try {
           // --- CORS headers ---
           res.setHeader('Access-Control-Allow-Origin', '*')
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
           res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
 
           // Handle CORS preflight
@@ -361,6 +363,16 @@ export function apply(ctx, config) {
                   updatedAt: state.updatedAt,
                 }
               : { planId: null, tasks: [], todos: null }))
+            return
+          }
+
+          // --- DELETE: clear this session's Task Plan (cancel development) ---
+          if (req.method === 'DELETE') {
+            const url = new URL(req.url || '/', 'http://localhost')
+            const sid = url.searchParams.get('session')
+            const cleared = sid ? todoState.delete(sid) : false
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ cleared }))
             return
           }
 
@@ -418,6 +430,8 @@ export function apply(ctx, config) {
 
           // Allow per-request detailLevel override from the client
           const requestDetailLevel = parsed.detailLevel || null
+          // Task Plan toggle from the client (default: enabled)
+          const taskPlanEnabled = parsed.taskPlan !== false
 
           const sessionId = parsed.sessionId
           let agent = null
@@ -438,7 +452,7 @@ export function apply(ctx, config) {
             return
           }
 
-          const result = await enhanceText(text, agent, undefined, requestDetailLevel)
+          const result = await enhanceText(text, agent, undefined, requestDetailLevel, taskPlanEnabled)
           const effectiveMode = requestDetailLevel || detailLevel
 
           // --- Store the generated Task Plan for live tracking ---
@@ -448,7 +462,7 @@ export function apply(ctx, config) {
           // model's own todo_write updates can remove tasks.
           const sid = agent?.session?.id || sessionId
           const rev = Date.now()
-          if (sid && result.tasks.length > 0) {
+          if (taskPlanEnabled && sid && result.tasks.length > 0) {
             const prev = todoState.get(sid)
             const mergedTasks = mergeTaskLists(prev?.tasks, result.tasks)
             const mergedTodos = prev?.todos
@@ -473,7 +487,8 @@ export function apply(ctx, config) {
             enhanced: result.text,
             tasks: result.tasks,
             mode: effectiveMode,
-            rev: sid && result.tasks.length > 0 ? rev : null,
+            taskPlan: taskPlanEnabled,
+            rev: taskPlanEnabled && sid && result.tasks.length > 0 ? rev : null,
           }))
         } catch (err) {
           if (!res.headersSent) {
