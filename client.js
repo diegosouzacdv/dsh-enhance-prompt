@@ -132,6 +132,8 @@ window.__ModuleLoader__.load({
           var taskPlanOn = tp[0], setTaskPlanOn = tp[1];
           var cw = React.useState(null);
           var cardWidth = cw[0], setCardWidth = cw[1];
+          // Change marker of the last applied snapshot (lets the Host skip unchanged polls).
+          var stampRef = React.useRef(null);
 
           // Follow the Task Plan toggle from the composer card.
           React.useEffect(function() {
@@ -174,8 +176,10 @@ window.__ModuleLoader__.load({
           // Poll the Host for this session's Task Plan (strict per-session).
           React.useEffect(function() {
             var stopped = false;
+            stampRef.current = null;
             function poll() {
-              fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), {
+              var since = stampRef.current ? '&since=' + encodeURIComponent(stampRef.current) : '';
+              fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || '') + since, {
                 headers: { 'Accept': 'application/json' },
               })
                 .then(function(r) { return r.text(); })
@@ -183,8 +187,18 @@ window.__ModuleLoader__.load({
                   if (stopped) return;
                   try {
                     var data = JSON.parse(t);
-                    if (data && data.planId && ((data.tasks && data.tasks.length) || (data.todos && data.todos.length))) {
+                    if (!data || data.unchanged) return;
+                    var hasContent = data.planId && (
+                      (data.rows && data.rows.length) ||
+                      (data.tasks && data.tasks.length) ||
+                      (data.todos && data.todos.length));
+                    if (hasContent) {
+                      stampRef.current = data.stamp || null;
                       setState(data);
+                    } else {
+                      // No plan, or the model cleared its list: hide the panel.
+                      stampRef.current = null;
+                      setState(null);
                     }
                   } catch (e) { /* ignore malformed */ }
                 })
@@ -207,11 +221,18 @@ window.__ModuleLoader__.load({
 
           var planTasks = state.tasks || [];
           var liveTodos = (state.todos && state.todos.length) ? state.todos : null;
-          var isLive = !!liveTodos;
 
-          // Merge live todos with plan metadata (weights + dependencies).
+          // The Host composes the rows (live todos + plan metadata + subagent
+          // sub-tasks with `depth`); the legacy merge below only runs against an
+          // older Host that does not send `rows`.
           var rows;
-          if (isLive) {
+          var hostRows = Array.isArray(state.rows);
+          var isLive = hostRows
+            ? (state.source === 'live' || !!liveTodos || state.rows.some(function(r) { return r.depth > 0; }))
+            : !!liveTodos;
+          if (hostRows) {
+            rows = state.rows;
+          } else if (isLive) {
             rows = liveTodos.map(function(td) {
               var ntd = norm(td.content);
               var match = null;
@@ -301,6 +322,7 @@ window.__ModuleLoader__.load({
             if (!ok) return;
             fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
               .catch(function() { /* ignore */ });
+            stampRef.current = null;
             setState(null);
           }
 
@@ -312,7 +334,9 @@ window.__ModuleLoader__.load({
               var deps = row.dependsOn && row.dependsOn.length ? ' _(after ' + row.dependsOn.join(', ') + ')_' : '';
               var est = row.estimate ? ' `~' + row.estimate + 'm`' : '';
               var auto = row.auto ? ' _[auto-debug]_' : '';
-              lines.push('- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`' + est + auto);
+              var who = row.agent ? ' _[' + row.agent + ']_' : '';
+              var indent = new Array((row.depth || 0) + 1).join('  ');
+              lines.push(indent + '- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`' + est + auto + who);
             }
             downloadFile('task-plan.md', lines.join('\n'), 'text/markdown');
           }
@@ -377,6 +401,24 @@ window.__ModuleLoader__.load({
 
           var listMaxHeight = isSide ? 'calc(min(64vh, 560px) - 46px)' : 300;
 
+          // Status lookup per (session, task id): O(1) blocked checks even with thousands of rows.
+          var statusByKey = {};
+          for (var sk = 0; sk < rows.length; sk++) {
+            statusByKey[(rows[sk].sessionId || '') + '|' + rows[sk].id] = rows[sk].status;
+          }
+          // Render a window (the DOM stays small with up to 10000 rows), centered on the active task.
+          var MAX_RENDER = 400;
+          var winStart = 0;
+          if (rows.length > MAX_RENDER) {
+            var firstActive = 0;
+            for (var fa = 0; fa < rows.length; fa++) {
+              if (rows[fa].status === 'in_progress') { firstActive = fa; break; }
+            }
+            winStart = Math.max(0, Math.min(rows.length - MAX_RENDER, firstActive - 100));
+          }
+          var visibleRows = rows.length > MAX_RENDER ? rows.slice(winStart, winStart + MAX_RENDER) : rows;
+          var hiddenCount = rows.length - visibleRows.length;
+
           var panel = h('div', { style: panelStyle },
             // Header
             h('div', {
@@ -416,21 +458,20 @@ window.__ModuleLoader__.load({
 
             // Rows
             expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '6px 14px 10px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
-              rows.map(function(row, idx) {
+              visibleRows.map(function(row, idx) {
                 var deps = row.dependsOn || [];
                 var isAuto = !!row.auto;
+                var depth = row.depth || 0;
                 var blocked = deps.some(function(d) {
-                  for (var i = 0; i < rows.length; i++) {
-                    if (rows[i].id === d && rows[i].status !== 'completed') return true;
-                  }
-                  return false;
+                  var st = statusByKey[(row.sessionId || '') + '|' + d];
+                  return st !== undefined && st !== 'completed';
                 });
                 return h('div', {
-                  key: row.id + '-' + idx,
+                  key: row.key || (row.id + '-' + (winStart + idx)),
                   style: {
                     display: 'flex', alignItems: 'flex-start', gap: 8,
                     padding: '6px 0',
-                    marginLeft: deps.length ? 10 : 0,
+                    marginLeft: Math.min(depth, 12) * 14 + (deps.length ? 10 : 0),
                     borderLeft: deps.length ? '2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent)' : isAuto ? '2px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' : '2px solid transparent',
                     opacity: row.status === 'pending' && blocked ? 0.5 : 1,
                     transition: 'opacity 0.3s',
@@ -444,8 +485,13 @@ window.__ModuleLoader__.load({
                       color: row.status === 'completed' ? 'var(--dsw-alias-label-secondary)' : isAuto ? 'var(--dsw-alias-state-error-primary)' : row.status === 'in_progress' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-primary)',
                     },
                   },
+                    depth > 0 ? h('span', { title: 'Sub-task depth ' + depth, style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', marginRight: 4 } }, depth > 12 ? '↳' + depth : '↳') : null,
                     h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: isAuto ? 'var(--dsw-alias-state-error-primary)' : accent, marginRight: 6 } }, row.id),
                     row.content,
+                    row.agent ? h('span', {
+                      title: 'Subagent ' + row.agent,
+                      style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-brand-primary)', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
+                    }, row.agent) : null,
                     isAuto ? h('span', {
                       title: 'Auto-injected by error detection',
                       style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-state-error-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
@@ -463,7 +509,10 @@ window.__ModuleLoader__.load({
                     style: { fontFamily: 'monospace', fontSize: 10, color: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 70%, transparent)', flexShrink: 0, marginTop: 2, letterSpacing: '-1px' },
                   }, '●'.repeat(row.weight)),
                 );
-              })) : null,
+              }),
+              hiddenCount > 0 ? h('div', { style: { fontFamily: 'monospace', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', padding: '6px 0', textAlign: 'center' } },
+                '… ' + hiddenCount + ' more tasks (showing ' + (winStart + 1) + '–' + (winStart + visibleRows.length) + ' of ' + rows.length + '; export for the full list)') : null,
+            ) : null,
 
             h('style', null,
               '@keyframes enhance-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.85); } }' +

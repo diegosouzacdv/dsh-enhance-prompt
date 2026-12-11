@@ -2,7 +2,7 @@
 
 > Referência técnica de como o plugin funciona por dentro: arquitetura, fluxos de dados, modelo de estado, APIs do Cordis/DSH utilizadas, decisões de projeto e armadilhas encontradas.
 >
-> Versão documentada: **1.4.1** · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
+> Versão documentada: **1.5.0** · verificada contra o código do **DeepSeek Harness 44.7.0** instalado (`app.asar`) e contra a documentação oficial · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
 
 ---
 
@@ -26,9 +26,11 @@ A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.c
          │ HTTP (mesma origem da Web GUI)
 ┌────────┼────────────────────────── Host ─────────────────────────────┐
 │  webServer route ──> enhanceText() ──> ctx.llm.stream() ──> LLM      │
-│  ctx.on('session/event') ──> tool/call · todo/write · user/message   │
+│  ctx.on('session/event') ──> todo/write · tool/result · user/message │
 │  ctx.on('agent/error')   ──> auto Debug task                         │
-│  todoState / taskPlanPrefs (Maps) ──> enhance-prompt-state.json      │
+│  ctx.on('subagent/start')──> árvore de sub-tasks                     │
+│  ctx.systemPrompt.context ─> instruções do plano (auto-plano)        │
+│  todoState / taskPlanPrefs / subagentLinks ──> enhance-prompt-state  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -41,7 +43,7 @@ A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.c
 3. **Host** (`enhanceText()`):
    - Sanitiza (trim + corte em 10.000 chars) e aplica rate limit de 3 s (ignorado no auto-plan interno);
    - Resolve provider/modelo da seleção atual do agente (`agent.model.current()`), com override por config;
-   - Em modo **Deep**, monta contexto: workspace (`workingDirectory.get(session)` + `session.header.cwd`) e conversa (últimas N mensagens `user/message`/`assistant/message`, cada uma truncada em 800 chars; lê `session.events`, `session.log` ou `session.readEvents()`, o que existir);
+   - Em modo **Deep**, monta contexto: workspace (`workingDirectory.get(session)` + `session.header.cwd`) e conversa (últimas N mensagens de `session.deriveMessages()`, cada uma truncada em 800 chars; fallback `session.snapshotEvents()`; mensagens de usuário com `source.kind` diferente de `'user'`, como contexto injetado e lembretes, são ignoradas). A resposta traz `context: { workspace, messages }` para mostrar o que foi realmente usado. Se nenhuma das duas APIs existir, loga um aviso (uma vez) em vez de falhar em silêncio;
    - Envia `messages` (system prompt + sufixo `<task_list>` quando `taskPlan !== false` + contexto + user) para `ctx.llm.stream()`;
    - Consome chunks discriminando por `chunk.type` (`text-delta`, `finish`, com `chunk.failure` em erro) com timeout de 120 s;
    - `parseTaskList()` extrai/remove o bloco `<task_list>` (JSON) — **fallback gracioso**: sem bloco ou JSON inválido → só texto aprimorado, sem tasks;
@@ -70,56 +72,86 @@ todoState: Map<sessionId, {
   rev,           // renovado só no enhance manual (POST); chave do dismiss no client. Fold de todos e auto-plano preservam o rev anterior
   mode,          // 'quick' | 'deep'
   tasks,         // plano gerado: { id, content, weight, estimate, dependsOn, status }
-  todos,         // status ao vivo vindos do modelo: { id, content, status, auto? }
+  todos,         // lista commitada pelo modelo: { id, content, status, planTaskId?, auto? }
+                 //   null = nunca escrita · [] = o modelo limpou a lista
   source,        // 'plan' | 'live'
+  instructed,    // true quando as instruções já foram embutidas no prompt (enhance manual)
   updatedAt
 }>
 taskPlanPrefs: Map<sessionId, boolean>   // toggle reportado pelo client (PATCH)
+subagentLinks: Map<childSid, { parentSid, anchor, name, provider, createdAt }>
 ```
 
 ### 3.2 Merge (nunca substituir)
 
 Ao gerar um novo plano com estado existente:
 
-- `mergeTaskLists(existing, incoming)` — anexa só tasks novas (dedup por conteúdo normalizado); ids conflitantes são renomeados; teto de 40 (mantém as mais recentes, `slice(-40)`).
-- `mergeLiveTodos(todos, incoming)` — se há todos ao vivo, anexa as novas como `pending` (dedup exato + por contenção); teto de 60 (idem).
-- `parseTaskList()` aceita no máximo 30 tasks por geração, `content` ≤ 300 chars, `weight` 1–5 (default 1), `estimate` 1–480 (ou `null`), até 5 `dependsOn`.
+- `mergeTaskLists(existing, incoming)` — anexa só tasks novas (dedup por conteúdo normalizado). Ids conflitantes são renomeados **e o `dependsOn` das tasks novas é remapeado** para os ids finais; uma task duplicada de uma existente vira referência a ela. Teto de **10.000** (`MAX_TASKS`, mantém as mais recentes; dependências para tasks podadas são removidas).
+- `mergeLiveTodos(todos, incoming, planTasks)` — se há todos ao vivo, anexa as novas como `pending` (dedup exato + contenção, esta só para textos com 8+ chars) já ligadas ao plano (`planTaskId`); teto de 10.000.
+- `parseTaskList()` aceita no máximo 30 tasks por geração, `content` ≤ 300 chars, `weight` 1–5 (default 1), `estimate` 1–480 (ou `null`), até 5 `dependsOn`. **Deduplica por conteúdo** (o `todo_write` rejeita conteúdo duplicado) e só mantém dependências para tasks **anteriores** e existentes (sem ciclos nem ids soltos).
 - Remoção só acontece por: `todo_write` do próprio modelo (lista inteira autoritativa) ou `DELETE` (⌫ com confirmação).
 
 ### 3.3 Live tracking
 
-Listener único em `ctx.on('session/event', (session, event) => …)`, com os ramos abaixo (avaliados nesta ordem; `user/message` retorna logo):
+Listener único em `ctx.on('session/event', (session, event) => …)`. Formatos verificados no DSH 44.7.0 (`dsh-session/src/types.ts`):
 
-| Evento | Ação |
-|---|---|
-| `user/message` | Se `taskPlanPrefs[sid] === true` e o texto tem ≥ 8 chars → **auto-plano** em background (cooldown 5 s/sessão, fire-and-forget, nunca propaga erro) |
-| `tool/call` com `data.name === 'todo_write'` | Parseia `data.arguments.todos` (objeto ou string JSON) e espelha status **na hora** (pré-commit → UI ágil) |
-| `tool/call` com falha (`isError` / `error` / `status:'error'` / `result.error`) | **Auto-correção**: injeta task `Debug: fix failing <tool> call` |
-| `todo/write` | Snapshot commitado **autoritativo** (`{ todos: TodoItem[] }`) — substitui o estado ao vivo |
+| Evento | Payload (`event.data`) | Ação |
+|---|---|---|
+| `user/message` | `UserMessage` com `source: { kind }` obrigatório | Prompt direto = `source.kind === 'user'`. Se o toggle está ligado, o texto tem ≥ 8 chars e o prompt é direto → **auto-plano** (cooldown 5 s/sessão, fire-and-forget). Contexto injetado, lembretes, continuações de goal e mensagens entre agentes também são `user/message`, mas com outro `kind`, e **não** disparam plano |
+| `tool/call` | `{ turn, step, callId, name, arguments: string }` | **Log-only e gravado ANTES da execução.** Serve só para lembrar `callId → name`. Nunca espelha o `todo_write`: a validação ainda não rodou e uma lista rejeitada apareceria como se tivesse sido gravada |
+| `tool/result` | `{ message: { toolCallId, isError? }, error?: { name, code } }` | **Auto-correção**: se `isError` (ou `error`), injeta `Debug: fix failing <tool> call`. Ignora cancelamentos e negações de política (`ABORT`, `DENIED`, `REJECTED`, `CANCEL`, `BLOCKED` no `code`/`name`) e falhas do próprio `todo_write` (o modelo já vê o erro) |
+| `todo/write` | `{ todos: TodoItem[] }` | Snapshot commitado e **autoritativo** (last-write-wins). Único caminho que altera a lista ao vivo |
 
-Listener separado `ctx.on('agent/error', payload)` → injeta `Debug: investigate agent error (turn N)`.
+Listeners separados: `ctx.on('agent/error', { agent, turn, step, error })` → `Debug: investigate agent error (turn N)` (ignora `AbortError`) e `ctx.on('subagent/start', info)` (ver 3.6).
 
-**Auto-plano**: chama `enhanceText(text, agent, undefined, config.detailLevel, true, true)` (ignora o rate limit, usa o `detailLevel` do config, não o D/Q do client) e faz o mesmo merge do POST. Como o prompt já foi enviado e não é alterado, o plano fica em `source: 'plan'` até o modelo chamar `todo_write` por conta própria.
+**Lista vazia**: `todo_write({ todos: [] })` é o jeito documentado de o modelo encerrar o rastreio (o lembrete oficial sugere isso). O host guarda `todos: []`, descarta também as tasks planejadas e o painel se esconde. Antes, o painel voltava a mostrar o plano antigo todo pendente.
+
+**Auto-plano**: chama `enhanceText(text, agent, undefined, config.detailLevel, true, true)` (ignora o rate limit, usa o `detailLevel` do config, não o D/Q do client) e faz o mesmo merge do POST. Como o prompt já foi enviado, as instruções chegam ao modelo por um **contexto dinâmico** registrado em `ctx.systemPrompt.context({ name: 'enhance-prompt:task-plan', order: 9000, interpolate: false, text })`. O DSH grava esse contexto como snapshot de usuário durável e só o repete quando o texto muda (cache-safe). O `text(assembleCtx)` devolve a seção `## Task Management` enquanto a sessão tem plano, o toggle está ligado, o prompt não embutiu as instruções (`instructed`) e o modelo ainda não escreveu a lista (`source !== 'live'`); depois devolve vazio. O id da sessão vem de `assembleCtx.agent.session.id` (no DSH 44.7.0 o `AssembleContext` expõe `agent`, não `session`; o código aceita os dois).
 
 **Preferência do toggle**: o client envia `PATCH` ao montar o painel e a cada clique; o default no client é ON (`localStorage` ausente = ligado), então na prática toda sessão com painel montado começa com auto-plano ativo.
 
-Regras da auto-correção: máx. **3** tasks `auto` por plano, dedup por conteúdo, só injeta se já existe lista de todos ao vivo. As tasks `auto` vivem só em `state.todos`: o próximo `todo_write` do modelo substitui a lista inteira e pode removê-las (o flag `auto` também se perde; o client reconhece `Debug:` pelo prefixo).
+Regras da auto-correção: máx. **3** tasks `auto` por plano, dedup por conteúdo, só injeta se já existe lista de todos ao vivo. O flag `auto` sobrevive enquanto o modelo mantiver a task com o mesmo texto; se ele reescrever a lista sem ela, a task some (o client também reconhece `Debug:` pelo prefixo).
+
+### 3.3.1 Ligação plano ↔ todo (matching)
+
+`TodoItem` não tem id (`{ content, status }`), então o vínculo com o plano (peso, estimativa, dependências) é por conteúdo. A cada `todo/write`, `linkTodosToPlan` resolve em duas passadas e **grava** o resultado em `todo.planTaskId`:
+
+1. **Herdado ou exato**: mesmo conteúdo do snapshot anterior (mantém o vínculo) ou conteúdo normalizado igual a uma task do plano;
+2. **Fuzzy, um-para-um**: similaridade (1 = igual; 0,75–1 = um contém o outro, com 8+ chars; senão Jaccard de palavras) ≥ 0,5, com pequeno bônus de posição. Cada task do plano é usada uma única vez. Acima de 250.000 comparações só vale a passada 1.
+
+Como o vínculo é persistido, o modelo pode reescrever ou reordenar a task depois sem perder peso nem dependências. O texto de `## Task Management` pede ao modelo para copiar cada task exatamente como listada.
 
 ### 3.4 Persistência
 
 - Arquivo: `<DSH_PROFILE_DIR>/enhance-prompt-state.json` (fallback `~/.dsh/profiles/<DSH_PROFILE|desktop>/`).
 - Escrita **atômica** (`.tmp` + `rename`) com **debounce de 500 ms**; `writeStateNow()` no unload do plugin.
-- Carga no `apply()`: valida `version === 1`, descarta entradas com `updatedAt` > 7 dias, reidrata os Maps (`todoState` e `taskPlanPrefs`; o cooldown do auto-plano não é persistido). A retenção só é aplicada na carga; em memória o limite é de 50 sessões (`pruneTodoState`).
-- Toda mutação chama `saveState()`: fold de todos, auto-debug, POST, auto-plan, DELETE, PATCH.
+- Carga no `apply()`: valida `version === 1`, descarta entradas com `updatedAt` > 7 dias, reidrata os Maps (`todoState`, `taskPlanPrefs` e `subagentLinks`; o cooldown do auto-plano não é persistido). Arquivos antigos sem `subagentLinks` continuam válidos (mesma `version: 1`). A retenção só é aplicada na carga; em memória o limite é de 200 sessões-raiz (`pruneTodoState`; filhos de subagentes não contam e saem junto com a raiz).
+- Toda mutação chama `saveState()`: fold de todos, auto-debug, POST, auto-plan, `subagent/start`, DELETE, PATCH.
 
 ### 3.5 Client → painel
 
 - `TaskPanel` faz `GET /plugin/enhance-prompt?session=<id>` a cada **1,5 s** (resiliente: `response.text()` → `JSON.parse` em try/catch).
 - `sessionId` vem do hook **`inject: sessionId => props`** do registro no slot (padrão dos docks nativos do DSH), com fallback por URL.
-- Merge de exibição: todos ao vivo enriquecidos com `weight`/`estimate`/`dependsOn` do plano por match de conteúdo normalizado (exato ou contenção).
+- O **host** compõe as linhas (`rows`: todos ao vivo + metadados do plano via `planTaskId` + sub-tasks de subagentes com `depth`, `sessionId` e `agent`). O merge no client só roda contra um host antigo que não envia `rows`.
+- O client envia `since=<stamp>` e o host responde `{ unchanged: true }` quando nada mudou na árvore (sem recompor nem reenviar milhares de linhas a cada 1,5 s).
+- Renderiza uma **janela de 400 linhas** centrada na primeira task em andamento ("… N more tasks" no fim), indentação de 14 px por nível limitada a 12 e `↳N` além disso. Progresso e exportação usam todas as linhas.
 - Progresso **ponderado**: `doneWeight / totalWeight`; estimativa total `Σ estimate`.
-- Só atualiza o estado local se a resposta tem `planId` e pelo menos uma task/todo; um plano apagado por outro meio não some do painel até o `⌫` ou um reload.
-- `dismissedRev` (estado do componente, não persistido) esconde o painel até um novo `rev`, ou seja, até o próximo enhance manual; auto-plano e `todo_write` não reexibem o painel. `⌫` confirma (`window.confirm`) → `DELETE` → host apaga estado e tenta `agent.stop()/interrupt()` (best-effort).
+- Se a resposta não tem plano **ou o modelo limpou a lista** (`rows` vazio), o painel se esconde; antes, um plano apagado por outro meio ficava na tela até o `⌫` ou um reload.
+- `dismissedRev` (estado do componente, não persistido) esconde o painel até um novo `rev`, ou seja, até o próximo enhance manual; auto-plano e `todo_write` não reexibem o painel. `⌫` confirma (`window.confirm`) → `DELETE` → host apaga a árvore de estados e cancela o agente e os subagentes (`agent.cancel({ kind: 'user' })` e `ctx.subagents.interrupt`).
+
+### 3.6 Hierarquia de subagentes
+
+Cada subagente local tem **sessão própria**, e a lista do `todo_write` pertence a uma única sessão de agente (`tool-todo`: "single owner"). O plugin liga as listas numa árvore:
+
+- `ctx.on('subagent/start', info)` com `info = { runId, provider, parentSessionId, id, local }` (DSH 44.7.0). Registra `subagentLinks[id] = { parentSid, anchor, name, provider, createdAt }`. O evento dispara **a cada residência** (também ao retomar), então um vínculo existente nunca é sobrescrito.
+- `anchor` = conteúdo normalizado da task **em andamento** do pai nesse momento (senão a primeira pendente, senão a primeira). Na composição, as tasks do filho aparecem logo abaixo da task âncora do pai, como sub-tasks. Se a âncora sumiu (o pai reescreveu a lista), usa a task `in_progress` atual e, por último, a primeira.
+- Recursivo: filho de filho vira sub-sub-task, sem limite prático de profundidade (`MAX_DEPTH = 10000`, no total `MAX_TASKS = 10000` linhas). `composeRows` é **iterativo** (pilha explícita, conjunto de visitados contra ciclos), testado com 1.500 níveis. O nome vem de `ctx.subagents.namesOf(agent).self` (opcional).
+- Poda: só sessões-raiz contam para o limite de 200; os filhos vivem e morrem com a raiz, então uma cadeia nunca é cortada no meio.
+- `DELETE` apaga a árvore inteira e para o trabalho: `ctx.subagents.interrupt(child, { kind: 'user' })` em cada descendente (ou `agent.cancel` como fallback) e `agent.cancel({ kind: 'user' })` na raiz.
+
+### 3.7 Reconciliação com o log da sessão
+
+O log da sessão é a fonte da verdade (event-sourced; o `todo/write` é reconstruído no replay). Na primeira `GET` de cada sessão por processo, se há agente vivo, o host varre `session.snapshotEvents()` de trás para frente, acha o último `todo/write` e, se a lista difere do estado em memória, faz o fold dele. Isso cobre sessões reabertas, JSON perdido ou desatualizado, e eventos ocorridos com o plugin desligado. Se a API não existir ou a varredura falhar, nada muda.
 
 ---
 
@@ -129,10 +161,10 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 
 | Método | Entrada | Saída | Notas |
 |---|---|---|---|
-| `POST` | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev }` | 415 (content-type), 413 (>100 KB), 400 (JSON inválido/texto vazio), 409 (sem sessão), **500** para qualquer falha de `enhanceText` (inclui rate limit, timeout e modelo ausente, com a mensagem em `error`; não existe 429). Sem `sessionId` válido, cai no último agente de `agents.list()` |
-| `GET` | `?session=<id>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null }` (sem fallback global). `Cache-Control: no-store` |
+| `POST` | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context }` | 415 (content-type), 413 (>100 KB), 400 (JSON inválido/texto vazio), 409 (sem sessão), **500** para qualquer falha de `enhanceText` (inclui rate limit, timeout e modelo ausente, com a mensagem em `error`; não existe 429). Sem `sessionId` válido, cai no último agente de `agents.list()` |
+| `GET` | `?session=<id>&since=<stamp>?` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[] }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true }`. Na primeira chamada de cada sessão reconcilia com o log. `Cache-Control: no-store` |
 | `PATCH` | `{ sessionId, taskPlan }` | `{ ok }` | Alimenta o auto-plano. 400 em JSON inválido; sem validação de content-type nem de tamanho |
-| `DELETE` | `?session=<id>` | `{ cleared }` | Apaga plano + best-effort stop do agente |
+| `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes e cancela agente + subagentes (best-effort) |
 | `OPTIONS` | — | 204 | Preflight CORS |
 
 **Ponto crítico**: handlers HTTP rodam **fora do contexto Cordis ativo** — todos os serviços (`llm`, `agents`, `commands`, `webServer`, `workingDirectory`) são **capturados como variáveis locais no `apply()`** e usados por referência.
@@ -189,7 +221,12 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | `ctx.commands.register(...)` | Comando `/enhance` |
 | `ctx.webServer.register({ kind: 'exact', path, handler })` | Rotas do plugin; retorna disposer |
 | `ctx.on('session/event', (session, event) => …)` | Feed pós-commit de eventos da sessão |
-| `ctx.on('agent/error', (payload) => …)` | Erros de step/turn |
+| `ctx.on('agent/error', { agent, turn, step, error })` | Erros de step/turn |
+| `ctx.on('subagent/start', { runId, provider, parentSessionId, id, local })` | Liga a sessão do filho à do pai (3.6) |
+| `ctx.systemPrompt.context({ name, order, text, interpolate })` | Contexto dinâmico durável (instruções do auto-plano); `text(assembleCtx)` recebe `assembleCtx.agent` |
+| `agent.cancel({ kind: 'user' })` / `ctx.subagents.interrupt(id, { kind: 'user' })` | Parar o trabalho (⌫); `Agent` não tem `stop()` nem `interrupt()` |
+| `session.deriveMessages()` / `session.snapshotEvents()` | Histórico para o contexto Deep e reconciliação; `session.events`, `session.log` e `readEvents()` não existem |
+| `ctx.subagents.namesOf(agent)` | Nome do subagente (opcional) |
 | `ctx.agents.get(sessionId)` / `.list()` | Resolução do agente/modelo |
 | `ctx.workingDirectory.get(session)` | Diretório efetivo da sessão |
 | `window.__ModuleLoader__.load({ id, factory })` | Registro do Client (id = nome do pacote npm) |
@@ -214,7 +251,16 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | 10 | Fallback "sessão mais recente" no GET vazava planos entre sessões | GET **estrito** por `sessionId` exato (hook `inject` do slot) |
 | 11 | Enhance substituía o plano em andamento | `mergeTaskLists`/`mergeLiveTodos` — soma com dedup; remoção só pelo modelo ou ⌫ |
 | 12 | Painel espremido ao lado das stats no dock | `flex-wrap` no `[data-composer-dock]` + wrapper `order: 99` com largura medida |
-| 13 | `todo_write` exige lista inteira e conteúdo não-duplicado | Seção `## Task Management` explicita o contrato no prompt aprimorado |
+| 13 | `todo_write` exige lista inteira e conteúdo não-duplicado | Seção `## Task Management` explicita o contrato no prompt aprimorado; `parseTaskList` deduplica |
+| 14 | `tool/call` é log-only e gravado **antes** da execução; espelhar o `todo_write` ali mostrava listas rejeitadas pela validação | Só o `todo/write` commitado altera a lista |
+| 15 | A falha de uma tool não está em `tool/call` e sim em `tool/result` (`message.isError`, `error.code`); a auto-correção nunca disparava | Listener em `tool/result`, com `callId → name` vindo do `tool/call` e filtro de aborts/negações |
+| 16 | `todo_write({ todos: [] })` (limpar a lista) fazia o painel exibir o plano antigo todo pendente | `todos: []` é estado próprio; o painel se esconde |
+| 17 | `agent.stop()`/`agent.interrupt()` não existem: o ⌫ nunca parava o agente | `agent.cancel({ kind: 'user' })` e `ctx.subagents.interrupt` |
+| 18 | `session.events`/`session.log`/`readEvents()` não existem: o contexto de conversa do modo Deep ficava vazio sem aviso | `session.deriveMessages()` (fallback `snapshotEvents()`), com aviso e `context` na resposta |
+| 19 | `user/message` também é emitido para contexto injetado, lembretes e mensagens entre agentes | Filtro `source.kind === 'user'` no auto-plano e no contexto |
+| 20 | Cada subagente tem lista própria (single owner) e `subagent/start` repete a cada residência | `subagentLinks` por filho, sem sobrescrever; composição em árvore |
+| 21 | Doc mais nova descreve `AssembleContext.session`; o DSH 44.7.0 expõe `agent` | O contexto dinâmico aceita `agent.session.id` e `session.id` |
+| 22 | Ids de plano colidindo (T1, T2…) numa segunda geração quebravam os chips de dependência | `mergeTaskLists` remapeia `dependsOn` |
 
 ---
 
@@ -230,10 +276,11 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | Geração do LLM (`parseTaskList`) | ≤ 30 tasks, `content` ≤ 300 chars, ≤ 5 `dependsOn` por task |
 | Content-Type | `application/json` obrigatório (415) |
 | CORS | `Allow-Origin: *`, métodos `GET, POST, PATCH, DELETE, OPTIONS` |
-| Tasks por plano / todos ao vivo | 40 / 60 (corte) |
+| Tasks por plano / todos ao vivo / linhas compostas | 10.000 cada (`MAX_TASKS`; mantém as mais recentes) |
+| Profundidade de subagentes / vínculos | 10.000 / 10.000 (`MAX_DEPTH`) |
 | Auto-debug tasks | máx. 3 por plano |
-| Persistência | retenção 7 dias, máx. 50 sessões, escrita atômica |
-| Estado em memória | prune para 50 sessões |
+| Persistência | retenção 7 dias, máx. 200 sessões-raiz (filhos não contam), escrita atômica |
+| Painel | janela de 400 linhas; indentação visual até 12 níveis |
 
 ---
 
@@ -251,8 +298,18 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/system-prompt.md>
 - **Grupo `packages/context`** — plugins de contexto de request (workspace, tempo, referências)
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/README.md>
-- **`@deepseek-ai/dsh-hooks-claude-code`** — pipeline de interceptação (`tools/pre-execute`, `tools/post-execute`, `agent/error`), base da detecção de falhas para auto-correção
+- **`@deepseek-ai/dsh-hooks-claude-code`** — ponte de hooks (`agent/pre-step`, `tools/pre-execute`, `tools/post-execute`, `agent/turn-stopping`, `subagent/*`). Usada só para entender a pipeline e as mensagens de erro (`HOOK_DENIED`); **não** documenta `agent/error`
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/hooks-claude-code/README.md>
+- **Sessions** — `SessionEventMap` (`tool/call` log-only antes da execução, `tool/result` com `isError`/`error`, `user/message` com `source`), `Session.deriveMessages()`, `snapshotEvents()`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/session.md>
+- **Core** — `Agent` (`cancel`, `inject`, `session`), evento `agent/error`, `AgentCancelCause`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/core.md>
+- **Subagents** — `ctx.subagents`, `subagent/start`/`subagent/end`, `interrupt`, `namesOf`, árvore e catálogo
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/subagent.md>
+- **Tool Execution Pipeline** — ordem `tool/call` → execução → `tool/result`
+  <https://zread.ai/deepseek-ai/deepseek-harness/17-tool-execution-pipeline>
+
+Os formatos acima foram conferidos contra o código-fonte do **DSH 44.7.0** instalado (`dsh-session`, `dsh-agent`, `dsh-subagent`, `dsh-system-prompt`, `dsh-tool-todo`, `dsh-llm`). Divergência conhecida da doc mais nova: `AssembleContext.session` (44.7.0 expõe `agent`).
 
 ### Documentação externa (exemplos/inspiração)
 

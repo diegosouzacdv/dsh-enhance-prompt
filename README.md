@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — DeepSeek Harness Plugin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.4.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -32,9 +32,13 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **⚖️ Weighted progress bar** — each task carries an LLM-estimated effort weight (1–5); the bar advances by **complexity**, not task count
 - **⏱️ Time estimates** — per-task `~Xm` estimate and a `~Ym` total in the header
 - **🔗 Dependency chips** — `⇠ T1,T2` chips with indentation; blocked tasks dim until their dependencies complete
-- **🤖 Auto-correction / dynamic branching** — when a tool call fails or the agent errors **and the model is already tracking a live list**, a `Debug: ...` task is auto-injected (orange, `auto` chip, max 3 per plan, deduplicated)
-- **🚀 Auto plan on every prompt** — with the toggle ON (**default ON**), sending *any* prompt of 8+ characters auto-generates a task plan in the background (~3–5 s), not just when you click ✨. The prompt you sent is **not** modified, so the panel stays on `PLAN` until the model itself calls `todo_write`
+- **🤖 Auto-correction / dynamic branching** — when a tool call fails (`tool/result` with `isError`) or the agent errors **and the model is already tracking a live list**, a `Debug: ...` task is auto-injected (orange, `auto` chip, max 3 per plan, deduplicated). Cancellations and policy denials are ignored
+- **🚀 Auto plan on every prompt** — with the toggle ON (**default ON**), sending *any* prompt of 8+ characters auto-generates a task plan in the background (~3–5 s), not just when you click ✨. The prompt you sent is **not** modified: the instructions reach the model as durable dynamic context (`ctx.systemPrompt.context`) until it starts tracking with `todo_write`. Injected context, reminders and agent-to-agent messages never trigger a plan
 - **🗂️ Smart collapse** — in the bottom layout, Quick plans start collapsed (progress bar only) and Deep plans start expanded; click the header to toggle
+- **🌳 Subagent hierarchy** — tasks of a subagent show up as **sub-tasks of the parent's active task**, recursively (a subagent of a subagent nests one level deeper), with an agent chip and indentation. Works up to 10,000 levels / rows
+- **♾️ Up to 10,000 tasks** per plan, per live list and per composed tree (the panel renders a 400-row window around the active task and exports everything)
+- **🔗 Sticky plan↔task matching** — each todo is linked to its planned task once (exact, then fuzzy, one-to-one) and the link is kept, so the model can reword or reorder without losing weight and dependencies
+- **📖 Log-backed** — on the first panel request of a session the live list is reconciled with the last `todo/write` in the session log
 - **➕ Merge, never replace** — enhancing again **adds** new tasks to the existing plan (dedup by content); only the model's own `todo_write` updates or the explicit **Clear** button can remove tasks
 - **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
 - **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
@@ -84,6 +88,8 @@ model calls todo_write ──> tool/call event (instant mirror)
 | Model updates via `todo_write` | The model's list is authoritative; it may complete, reorder, or prune tasks |
 | Error during execution | `Debug: ...` task auto-injected (max 3, deduplicated; only when a live list exists). The model's next `todo_write` replaces the list and may drop it |
 | Auto plan (any prompt, toggle ON) | Same merge as a manual enhance, in the background; 5 s cooldown per session |
+| Model clears its list (`todo_write` with `[]`) | The panel hides and the planned tasks are dropped |
+| Subagent starts | Its todo list is linked under the parent's active task (kept on resume) |
 | ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent |
 
 ### Persistence
@@ -92,7 +98,7 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 - Debounced (500 ms) **atomic writes** (tmp file + rename), final flush on plugin unload
 - Versioned schema (`version: 1`); unreadable/corrupt files start fresh instead of crashing
-- 7-day retention (applied when the file is loaded), pruned to the 50 most recent sessions
+- 7-day retention (applied when the file is loaded), pruned to the 200 most recent top-level sessions (subagent sessions leave with their root)
 - Stores plans, live statuses and the per-session toggle preference; the auto-plan cooldown is in memory only
 - Close the app, reopen it — your tasks come back exactly where they stopped
 
@@ -132,7 +138,8 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `5/9+1` | completed/total (+in-progress) |
 | `~95m` | Sum of time estimates |
 | `▁ ◢ ◥ ◤ ◣` | Cycle panel position: bottom / right-bottom / right-top / left-top / left-bottom (persisted) |
-| `⌫` | Clear all tasks — **asks for confirmation**, then stops the agent |
+| `⌫` | Clear all tasks — **asks for confirmation**, then cancels the agent and its subagents (`agent.cancel`) |
+| `↳` + chip | Sub-task of a subagent (chip = agent name; indentation = depth) |
 | `MD` / `{}` | Export task log as Markdown / JSON |
 | `×` | Dismiss the panel until the next manual enhance (not persisted; a page reload shows it again) |
 | `⇠T1` | Dependency chip (task blocked until T1 completes) |
@@ -197,10 +204,10 @@ All routes live under `/plugin/enhance-prompt`:
 
 | Method | Purpose | Body / Query | Response |
 |---|---|---|---|
-| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev }` (`rev` is `null` when no plan was stored) |
-| `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt }`, or `{ planId: null, tasks: [], todos: null }` when the session has no plan |
+| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used) |
+| `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[] }` (`rows` = composed list with subagent sub-tasks and `depth`), `{ unchanged: true }` when `since` matches, or `{ planId: null, tasks: [], todos: null, rows: [] }` when there is no plan |
 | `PATCH` | Report the Task Plan toggle preference | `{ sessionId, taskPlan }` | `{ ok: true }` |
-| `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared }` (boolean) |
+| `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (also clears and cancels subagents) |
 | `OPTIONS` | CORS preflight | — | `204` |
 
 Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON or empty text, `409` no active session, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
@@ -276,6 +283,8 @@ enhance-prompt/
 ├── PUBLISHING.md         # npm + market publication guide
 ├── LICENSE               # MIT
 ├── icon.svg              # Plugin icon
+├── test/
+│   └── host.test.mjs     # Host tests against a fake Cordis context (node --test)
 ├── locale/
 │   ├── en.json           # English metadata
 │   └── pt.json           # Portuguese metadata
@@ -311,7 +320,8 @@ enhance-prompt/
 | "No LLM provider/model configured" | Select a model in the composer's model selector |
 | "No active session found" | Open a workspace/session first |
 | "Rate limited" | Wait 3 s between manual enhancements (global limit; auto plans bypass it). Shown as an error message, HTTP 500 |
-| Panel stays on `PLAN` after an auto plan | Expected: the sent prompt isn't modified, so it flips to `LIVE` only once the model calls `todo_write`. Use ✨ before sending to embed the `## Task Management` instructions |
+| Panel stays on `PLAN` after an auto plan | Expected until the model first calls `todo_write`: it receives the instructions as dynamic context, but may choose not to track a trivial request |
+| Deep mode ignores the conversation | Check the host log for `deriveMessages()/snapshotEvents() unavailable`; the enhance response reports `context.messages` |
 | "LLM request timed out" | Model took >2 min — try Quick mode or a faster model |
 | Panel shows another session's plan | Shouldn't happen (strict isolation) — refresh the page |
 | Tasks lost after restart | Check `<profile>/enhance-prompt-state.json` exists and is writable |
@@ -326,6 +336,9 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 
 # After editing index.js (Host): restart the app (ESM cache)
 # After editing client.js (Client): F5
+
+# Host tests (fake Cordis context, no DSH needed)
+node --test test/host.test.mjs
 ```
 
 ## Publishing

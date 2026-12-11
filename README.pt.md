@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — Plugin para DeepSeek Harness
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.4.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -32,9 +32,13 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **⚖️ Barra de progresso ponderada** — cada tarefa tem um peso de esforço (1–5) estimado pelo LLM; a barra avança por **complexidade**, não por contagem
 - **⏱️ Estimativas de tempo** — `~Xm` por tarefa e `~Ym` total no header
 - **🔗 Chips de dependência** — `⇠ T1,T2` com indentação; tarefas bloqueadas ficam esmaecidas até as dependências concluírem
-- **🤖 Auto-correção / ramificação dinâmica** — quando uma tool falha ou o agente erra **e o modelo já está rastreando uma lista ao vivo**, uma task `Debug: ...` é injetada automaticamente (laranja, chip `auto`, máx. 3 por plano, deduplicadas)
-- **🚀 Auto-plano em todo prompt** — com o toggle ligado (**padrão: ligado**), enviar *qualquer* prompt de 8+ caracteres gera o plano de tarefas em background (~3–5 s), não só ao clicar no ✨. O prompt enviado **não** é modificado, então o painel fica em `PLAN` até o próprio modelo chamar `todo_write`
+- **🤖 Auto-correção / ramificação dinâmica** — quando uma tool falha (`tool/result` com `isError`) ou o agente erra **e o modelo já está rastreando uma lista ao vivo**, uma task `Debug: ...` é injetada automaticamente (laranja, chip `auto`, máx. 3 por plano, deduplicadas). Cancelamentos e negações de política são ignorados
+- **🚀 Auto-plano em todo prompt** — com o toggle ligado (**padrão: ligado**), enviar *qualquer* prompt de 8+ caracteres gera o plano de tarefas em background (~3–5 s), não só ao clicar no ✨. O prompt enviado **não** é modificado: as instruções chegam ao modelo como contexto dinâmico durável (`ctx.systemPrompt.context`) até ele começar a rastrear com `todo_write`. Contexto injetado, lembretes e mensagens entre agentes nunca disparam um plano
 - **🗂️ Collapse inteligente** — no layout inferior, planos Quick começam recolhidos (só a barra de progresso) e planos Deep começam expandidos; clique no header para alternar
+- **🌳 Hierarquia de subagentes** — as tasks de um subagente aparecem como **sub-tasks da task ativa do pai**, recursivamente (subagente de subagente aninha mais um nível), com chip do agente e indentação. Funciona até 10.000 níveis / linhas
+- **♾️ Até 10.000 tasks** por plano, por lista ao vivo e por árvore composta (o painel renderiza uma janela de 400 linhas em torno da task ativa e a exportação leva tudo)
+- **🔗 Ligação plano↔task persistente** — cada todo é ligado uma vez à task planejada (exato, depois fuzzy, um-para-um) e o vínculo é mantido, então o modelo pode reescrever ou reordenar sem perder peso e dependências
+- **📖 Apoiado no log** — na primeira consulta do painel de uma sessão, a lista ao vivo é reconciliada com o último `todo/write` do log da sessão
 - **➕ Merge, nunca substituição** — aprimorar de novo **soma** as tasks novas ao plano existente (dedup por conteúdo); só o `todo_write` do modelo ou o botão **Limpar** removem tasks
 - **🔒 Isolamento por sessão** — cada sessão vê apenas o próprio plano (`sessionId` exato via hook `inject` do slot)
 - **💾 Persistência durável** — planos, status ao vivo e preferências são salvos em `<profile>/enhance-prompt-state.json` (escrita atômica, retenção de 7 dias) e **sobrevivem a reinícios**
@@ -84,6 +88,8 @@ modelo chama todo_write ──> evento tool/call (espelho instantâneo)
 | Modelo atualiza via `todo_write` | A lista do modelo é autoritativa; ele pode concluir, reordenar ou podar tasks |
 | Erro durante a execução | Task `Debug: ...` auto-injetada (máx. 3, deduplicadas; só quando existe lista ao vivo). O próximo `todo_write` do modelo substitui a lista e pode removê-la |
 | Auto-plano (qualquer prompt, toggle ligado) | Mesmo merge do aprimoramento manual, em background; cooldown de 5 s por sessão |
+| Modelo limpa a lista (`todo_write` com `[]`) | O painel se esconde e as tasks planejadas são descartadas |
+| Subagente inicia | A lista dele é ligada sob a task ativa do pai (mantida ao retomar) |
 | ⌫ Limpar (com confirmação) | Apaga o plano da sessão **e** tenta parar o agente (best-effort) |
 
 ### Persistência
@@ -92,7 +98,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 - Escrita **atômica** com debounce de 500 ms (arquivo tmp + rename) e flush final no unload do plugin
 - Schema versionado (`version: 1`); arquivo ilegível/corrompido começa limpo em vez de quebrar
-- Retenção de 7 dias (aplicada ao carregar o arquivo), limitado às 50 sessões mais recentes
+- Retenção de 7 dias (aplicada ao carregar o arquivo), limitado às 200 sessões-raiz mais recentes (sessões de subagentes saem junto com a raiz)
 - Guarda planos, status ao vivo e a preferência do toggle por sessão; o cooldown do auto-plano fica só em memória
 - Feche o app, reabra — suas tasks voltam exatamente de onde pararam
 
@@ -132,7 +138,8 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `5/9+1` | concluídas/total (+em progresso) |
 | `~95m` | Soma das estimativas de tempo |
 | `▁ ◢ ◥  ◣` | Cicla a posição: abaixo / direita-baixo / direita-cima / esquerda-cima / esquerda-baixo (persistido) |
-| `⌫` | Limpar todas as tasks — **pede confirmação** e para o agente |
+| `⌫` | Limpar todas as tasks — **pede confirmação** e cancela o agente e seus subagentes (`agent.cancel`) |
+| `↳` + chip | Sub-task de um subagente (chip = nome do agente; indentação = profundidade) |
 | `MD` / `{}` | Exporta o log em Markdown / JSON |
 | `×` | Dispensa o painel até o próximo aprimoramento manual (não persistido; recarregar a página o mostra de novo) |
 | `⇠T1` | Chip de dependência (bloqueada até T1 concluir) |
@@ -197,10 +204,10 @@ Todas as rotas ficam em `/plugin/enhance-prompt`:
 
 | Método | Finalidade | Body / Query | Resposta |
 |---|---|---|---|
-| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev }` (`rev` é `null` quando nenhum plano foi gravado) |
-| `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt }`, ou `{ planId: null, tasks: [], todos: null }` quando a sessão não tem plano |
+| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados) |
+| `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[] }` (`rows` = lista composta com sub-tasks de subagentes e `depth`), `{ unchanged: true }` quando `since` confere, ou `{ planId: null, tasks: [], todos: null, rows: [] }` quando não há plano |
 | `PATCH` | Reporta a preferência do toggle | `{ sessionId, taskPlan }` | `{ ok: true }` |
-| `DELETE` | Limpa o plano da sessão + para o agente (best-effort) | `?session=<sessionId>` | `{ cleared }` (booleano) |
+| `DELETE` | Limpa o plano da sessão + para o agente (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (também limpa e cancela subagentes) |
 | `OPTIONS` | Preflight CORS | — | `204` |
 
 Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido ou texto vazio, `409` sem sessão ativa, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
@@ -276,6 +283,8 @@ enhance-prompt/
 ├── PUBLISHING.md         # Guia de publicação npm + market
 ├── LICENSE               # MIT
 ├── icon.svg              # Ícone do plugin
+├── test/
+│   └── host.test.mjs     # Testes do Host contra um contexto Cordis simulado (node --test)
 ├── locale/
 │   ├── en.json           # Metadados em inglês
 │   └── pt.json           # Metadados em português
@@ -311,7 +320,8 @@ enhance-prompt/
 | "No LLM provider/model configured" | Selecione um modelo no seletor do composer |
 | "No active session found" | Abra um workspace/sessão antes |
 | "Rate limited" | Aguarde 3 s entre aprimoramentos manuais (limite global; auto-planos não sofrem rate limit). Aparece como mensagem de erro, HTTP 500 |
-| Painel fica em `PLAN` após um auto-plano | Esperado: o prompt enviado não é modificado, então ele só vira `LIVE` quando o modelo chamar `todo_write`. Use o ✨ antes de enviar para embutir as instruções de `## Task Management` |
+| Painel fica em `PLAN` após um auto-plano | Esperado até o modelo chamar `todo_write` pela primeira vez: ele recebe as instruções como contexto dinâmico, mas pode escolher não rastrear um pedido trivial |
+| Modo Deep ignora a conversa | Veja no log do host `deriveMessages()/snapshotEvents() unavailable`; a resposta do enhance informa `context.messages` |
 | "LLM request timed out" | O modelo levou >2 min — tente o modo Quick ou um modelo mais rápido |
 | Painel mostra plano de outra sessão | Não deveria acontecer (isolamento estrito) — atualize a página |
 | Tasks perdidas após reinício | Confira se `<profile>/enhance-prompt-state.json` existe e é gravável |
@@ -326,6 +336,9 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 
 # Após editar index.js (Host): reinicie o app (cache ESM)
 # Após editar client.js (Client): F5
+
+# Testes do Host (contexto Cordis simulado, sem precisar do DSH)
+node --test test/host.test.mjs
 ```
 
 ## Publicação

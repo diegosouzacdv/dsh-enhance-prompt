@@ -22,13 +22,14 @@ Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 - **Weighted progress bar** — each task carries an effort weight (1–5) estimated by the LLM; the bar advances by complexity, not by task count
 - **Time estimates** — `~Xm` per task and a `~Ym` total in the header
 - **Dependency chips** — tasks show `⇠ T1,T2` when they depend on others; blocked tasks render dimmed until their dependencies complete
-- **Auto-correction** — when a tool call or the agent fails while a live list exists, a `Debug: ...` task is injected (max 3 per plan)
+- **Auto-correction** — when a tool call (`tool/result` with `isError`) or the agent fails while a live list exists, a `Debug: ...` task is injected (max 3 per plan)
 - **Smart collapse (D/Q)** — in the bottom layout, Quick plans (3–6 macro tasks) start collapsed to the progress bar; Deep plans (5–12 granular tasks) start expanded
-- **Auto plan** — with the Task Plan toggle ON (the default), sending any prompt generates a plan in the background. The sent prompt is not modified, so the panel shows `PLAN` until the model calls `todo_write`
+- **Auto plan** — with the Task Plan toggle ON (the default), sending any prompt generates a plan in the background. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
 - **Merge, never replace** — enhancing again adds new tasks to the existing plan; only the model's `todo_write` or the ⌫ button removes tasks
 - **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
 - **5 panel positions** — below the input, or floating left/right × top/bottom (persisted)
-- **Persistence** — plans survive app restarts (`<profile>/enhance-prompt-state.json`, 7-day retention)
+- **Subagent hierarchy** — a subagent's tasks appear as sub-tasks of the parent's active task, recursively (up to 10,000 levels / rows)
+- **Persistence** — plans survive app restarts (`<profile>/enhance-prompt-state.json`, 7-day retention) and are reconciled with the session log
 - **Export** — `MD` and `{}` buttons download the task log (statuses, weights, estimates, dependencies, timestamp) as Markdown or JSON
 
 If the model produces no valid task list (trivial question, malformed JSON), the plugin falls back gracefully to the classic enhance-only behavior — the UI never breaks.

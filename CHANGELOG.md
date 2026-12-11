@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-12
+
+Audit against the DeepSeek Harness docs and the installed DSH 44.7.0 source.
+
+### Fixed
+- **Rejected lists no longer show up**: `tool/call` is log-only and committed *before* `todo_write` validates its input; the panel now follows only the committed `todo/write` snapshot
+- **Auto-correction actually fires**: failures are read from `tool/result` (`message.isError` / `error.code`), not `tool/call`; cancellations, policy denials and `todo_write` validation errors are ignored
+- **Cleared lists**: `todo_write` with `[]` hides the panel and drops the plan (it used to show the old plan, all pending)
+- **⌫ really stops the agent**: `agent.cancel({ kind: 'user' })` (+ `ctx.subagents.interrupt` for subagents); `agent.stop()`/`interrupt()` never existed
+- **Deep context works**: conversation comes from `session.deriveMessages()` (fallback `snapshotEvents()`); `session.events`/`log`/`readEvents()` do not exist. Injected context is skipped and the response reports `context`
+- **Auto plan ignores injected messages**: only `user/message` with `source.kind === 'user'` triggers a plan
+- **Dependency chips stay correct** when ids collide on re-planning (`dependsOn` is remapped); duplicate task texts are dropped (the `todo_write` tool rejects duplicates) and dependencies only point to earlier tasks
+
+### Added
+- **Subagent hierarchy**: a subagent's tasks are sub-tasks of the parent's active task, recursively, up to 10,000 levels/rows (`subagent/start`)
+- **Limits raised to 10,000** tasks per plan / live list / composed tree (was 40 / 60); the panel renders a 400-row window and polls with `since=<stamp>`
+- **Sticky plan↔todo matching**: exact, then fuzzy one-to-one; the link (`planTaskId`) is persisted
+- **Auto plan reaches the model** through `ctx.systemPrompt.context` (durable, cache-safe) instead of leaving the panel stuck on `PLAN`
+- **Reconciliation with the session log** on the first panel request of each session
+- Host tests (`npm test`, fake Cordis context)
+
+### Changed
+- Top-level session limit raised from 50 to 200; subagent sessions are not counted and leave with their root
+
 ## [1.4.1] - 2026-12-11
 
 ### Added

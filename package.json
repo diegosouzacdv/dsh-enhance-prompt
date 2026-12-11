@@ -1,6 +1,6 @@
 {
   "name": "@diegosouzacdv/dsh-enhance-prompt",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "type": "module",
   "description": "Enhance your prompt with AI-generated technical detail before sending — plus a live Task Plan with real-time tracking, weighted progress, and task dependencies for DeepSeek Harness",
   "license": "MIT",
@@ -25,6 +25,7 @@
     "access": "public"
   },
   "scripts": {
+    "test": "node --test test/host.test.mjs",
     "prepublishOnly": "npm version patch --no-git-tag-version",
     "release": "npm publish && git add package.json && git commit -m \"chore: bump to v$(node -p \"require('./package.json').version\")\" && git push"
   },
