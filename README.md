@@ -264,7 +264,8 @@ enhance-prompt/
 │   ├── en.json           # English metadata
 │   └── pt.json           # Portuguese metadata
 └── docs/
-    └── DETAIL.md         # Plugin Manager detail page
+    ├── DETAIL.md         # Plugin Manager detail page
+    └── TECHNICAL.md      # Technical deep-dive (PT) — architecture, flows, DSH docs used
 ```
 
 ### Host (`index.js`)
