@@ -8,7 +8,8 @@
     },
     "labels": {
       "ai-powered": { "title": { "en": "AI-Powered", "pt": "Com IA" } },
-      "prompt-engineering": { "title": { "en": "Prompt Engineering", "pt": "Engenharia de Prompt" } }
+      "prompt-engineering": { "title": { "en": "Prompt Engineering", "pt": "Engenharia de Prompt" } },
+      "task-management": { "title": { "en": "Task Management", "pt": "Gestão de Tarefas" } }
     },
     "sortKeys": {
       "popularity": { "title": { "en": "Popularity", "pt": "Popularidade" } }
@@ -17,10 +18,10 @@
   "plugins": [
     {
       "name": "@diegosouzacdv/dsh-enhance-prompt",
-      "title": { "en": "Enhance Prompt", "pt": "Aprimorar Prompt" },
+      "title": { "en": "Enhance Prompt + Task Plan", "pt": "Aprimorar Prompt + Plano de Tarefas" },
       "description": {
-        "en": "AI-powered prompt enhancement with context grounding. Transforms brief prompts into detailed, technically precise prompts using your session's LLM. Two modes: Deep (full context) and Quick (fast expansion).",
-        "pt": "Aprimoramento de prompts com IA e contexto. Transforma prompts breves em prompts detalhados e tecnicamente precisos usando o LLM da sessão. Dois modos: Profundo (contexto completo) e Rápido (expansão rápida)."
+        "en": "AI-powered prompt enhancement with context grounding, plus a live Task Plan: weighted progress, task dependencies, time estimates, auto-injected debug tasks on errors, per-session isolation, merge-instead-of-replace, 5 panel positions and Markdown/JSON export. Uses your session's LLM. Two modes: Deep (full context) and Quick (fast expansion).",
+        "pt": "Aprimoramento de prompts com IA e contexto, mais um Plano de Tarefas ao vivo: progresso ponderado, dependências entre tarefas, estimativas de tempo, tasks de debug auto-injetadas em erros, isolamento por sessão, merge em vez de substituição, 5 posições de painel e exportação Markdown/JSON. Usa o LLM da sessão. Dois modos: Profundo (contexto completo) e Rápido (expansão rápida)."
       },
       "icon": "https://raw.githubusercontent.com/diegosouzacdv/dsh-enhance-prompt/master/icon.svg",
       "author": "diegosouzacdv",
@@ -30,14 +31,14 @@
       },
       "metadata": {
         "category": "productivity",
-        "keywords": ["prompt-enhancement", "ai", "llm", "context-grounding", "deepseek-harness"],
-        "labels": ["ai-powered", "prompt-engineering"],
+        "keywords": ["prompt-enhancement", "task-list", "todo", "live-tracking", "ai", "llm", "context-grounding", "deepseek-harness"],
+        "labels": ["ai-powered", "prompt-engineering", "task-management"],
         "sortKeys": { "popularity": 0 }
       },
       "versions": [
         {
-          "version": "1.1.1",
-          "publishTimestamp": 1796937588,
+          "version": "1.3.1",
+          "publishTimestamp": 1796997960,
           "source": {
             "type": "npm"
           },
