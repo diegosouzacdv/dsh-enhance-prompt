@@ -80,6 +80,16 @@ window.__ModuleLoader__.load({
           try { window.dispatchEvent(new CustomEvent(TASKPLAN_EVENT)); } catch (e) { /* ignore */ }
         }
 
+        // Tell the Host this session's Task Plan preference (drives auto plans).
+        function reportTaskPlanPref(sessionId, enabled) {
+          if (!sessionId) return;
+          fetch('/plugin/enhance-prompt', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: sessionId, taskPlan: !!enabled }),
+          }).catch(function() { /* ignore */ });
+        }
+
         // ---------- Layout preference (persisted) ----------
         var LAYOUT_KEY = 'dsh-enhance-prompt-task-layout';
         var LAYOUTS = ['bottom', 'right-bottom', 'right-top', 'left-top', 'left-bottom'];
@@ -129,6 +139,11 @@ window.__ModuleLoader__.load({
             window.addEventListener(TASKPLAN_EVENT, onToggle);
             return function() { window.removeEventListener(TASKPLAN_EVENT, onToggle); };
           }, []);
+
+          // Report this session's Task Plan preference to the Host.
+          React.useEffect(function() {
+            reportTaskPlanPref(sessionId, taskPlanOn);
+          }, [sessionId, taskPlanOn]);
 
           // Measure the prompt input card so the panel always matches its
           // width, on any screen size, live (ResizeObserver + resize event).
@@ -762,6 +777,7 @@ window.__ModuleLoader__.load({
                 var next = !taskPlanOn;
                 setTaskPlanOn(next);
                 setTaskPlanEnabled(next);
+                reportTaskPlanPref(sessionId, next);
               },
               title: taskPlanOn
                 ? 'Task Plan: ON — enhancements create/update a live task list. Click to disable.'

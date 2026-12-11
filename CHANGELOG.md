@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-11
+
+### Added
+- **Auto Task Plan on every prompt**: with the Task Plan toggle ON, sending ANY prompt in the session auto-generates a task plan in the background (host listens to `user/message` events; 5s cooldown per session; fire-and-forget, never surfaces errors). The client reports the toggle preference per session via `PATCH /plugin/enhance-prompt`
+- Enhance click still works as before (and merges into the auto plan)
+
+### Changed
+- **Theme tokens everywhere**: every color in the client now uses DSH theme tokens (`--dsw-alias-brand-primary`, `state-success/warn/error/idle`, `bg-layer-1/overlay`, `label-primary/secondary`, `border-l1/l2`) with `color-mix()` for glows/opacity — the plugin follows the applied theme (light/dark) with zero hardcoded colors
+
 ## [1.3.0] - 2026-12-11
 
 ### Added

@@ -110,6 +110,12 @@ export function apply(ctx, config) {
   // `todos`  = live status folded from the model's todo_write tool calls.
   const todoState = new Map()
 
+  // Per-session Task Plan auto-generation preference (reported by the client
+  // toggle). When true, every user message in that session auto-generates a
+  // task plan in the background.
+  const taskPlanPrefs = new Map()
+  const autoPlanCooldown = new Map() // sessionId -> last auto-gen timestamp
+
   function pruneTodoState() {
     if (todoState.size <= 50) return
     const entries = [...todoState.entries()].sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0))
@@ -171,12 +177,61 @@ export function apply(ctx, config) {
     state.updatedAt = Date.now()
   }
 
+  /**
+   * Auto Task Plan: when the client toggle is ON for a session, every user
+   * message triggers a background task-plan generation (fire-and-forget).
+   * Cooldown of 5s per session avoids duplicate runs on quick resends.
+   */
+  function scheduleAutoPlan(sid, text) {
+    try {
+      const nowTs = Date.now()
+      const last = autoPlanCooldown.get(sid) || 0
+      if (nowTs - last < 5000) return
+      autoPlanCooldown.set(sid, nowTs)
+
+      const agent = agents.get(sid)
+      if (!agent) return
+
+      ;(async () => {
+        try {
+          const result = await enhanceText(text, agent, undefined, detailLevel, true, true)
+          if (!result.tasks.length) return
+          const prev = todoState.get(sid)
+          const mergedTasks = mergeTaskLists(prev?.tasks, result.tasks)
+          const mergedTodos = prev?.todos ? mergeLiveTodos(prev.todos, result.tasks) : null
+          const rev = Date.now()
+          todoState.set(sid, {
+            planId: prev?.planId || rev,
+            rev: prev?.rev || rev,
+            mode: detailLevel,
+            tasks: mergedTasks,
+            todos: mergedTodos,
+            source: mergedTodos ? 'live' : 'plan',
+            updatedAt: rev,
+          })
+          pruneTodoState()
+        } catch {
+          // Auto-generation must never surface errors to the user.
+        }
+      })()
+    } catch { /* ignore */ }
+  }
+
   try {
     const off = ctx.on('session/event', (session, event) => {
       try {
         if (!event) return
         const sid = session?.id
         if (!sid) return
+
+        // 0) user message -> auto Task Plan when the toggle is ON for this session
+        if (event.type === 'user/message') {
+          if (taskPlanPrefs.get(sid) === true) {
+            const text = extractUserText(event)
+            if (text && text.length >= 8) scheduleAutoPlan(sid, text)
+          }
+          return
+        }
 
         // 1) todo_write tool call (instant mirror)
         if (event.type === 'tool/call') {
@@ -228,7 +283,7 @@ export function apply(ctx, config) {
    * Core enhancement logic: takes text, calls LLM, returns enhanced text.
    * Includes timeout, input sanitization, and rate limiting.
    */
-  async function enhanceText(text, agent, signal, overrideDetailLevel, taskPlanEnabled) {
+  async function enhanceText(text, agent, signal, overrideDetailLevel, taskPlanEnabled, skipRateLimit) {
     // --- Input sanitization ---
     let sanitized = (text || '').trim()
     if (!sanitized) {
@@ -238,13 +293,13 @@ export function apply(ctx, config) {
       sanitized = sanitized.slice(0, MAX_PROMPT_LENGTH) + '\n…[truncated — prompt exceeded ' + MAX_PROMPT_LENGTH + ' chars]'
     }
 
-    // --- Rate limiting ---
+    // --- Rate limiting (skipped for internal auto-generation) ---
     const now = Date.now()
-    if (now - lastRequestTime < RATE_LIMIT_MS) {
+    if (!skipRateLimit && now - lastRequestTime < RATE_LIMIT_MS) {
       const waitSec = Math.ceil((RATE_LIMIT_MS - (now - lastRequestTime)) / 1000)
       throw new Error(`Rate limited. Wait ${waitSec}s before enhancing again.`)
     }
-    lastRequestTime = now
+    if (!skipRateLimit) lastRequestTime = now
 
     // --- Resolve detail level ---
     const effectiveLevel = overrideDetailLevel || detailLevel
@@ -390,7 +445,7 @@ export function apply(ctx, config) {
         try {
           // --- CORS headers ---
           res.setHeader('Access-Control-Allow-Origin', '*')
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
           res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
 
           // Handle CORS preflight
@@ -428,6 +483,24 @@ export function apply(ctx, config) {
             const cleared = sid ? todoState.delete(sid) : false
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ cleared }))
+            return
+          }
+
+          // --- PATCH: client reports the Task Plan toggle preference per session ---
+          if (req.method === 'PATCH') {
+            let body = ''
+            for await (const chunk of req) body += chunk
+            try {
+              const parsedCfg = JSON.parse(body || '{}')
+              if (parsedCfg.sessionId) {
+                taskPlanPrefs.set(parsedCfg.sessionId, parsedCfg.taskPlan === true)
+              }
+              res.writeHead(200, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ ok: true }))
+            } catch {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'Invalid JSON body' }))
+            }
             return
           }
 
@@ -580,6 +653,21 @@ function toolCallFailed(d) {
 /** Normalize task content for dedup/matching. */
 function normContent(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, ' ').trim()
+}
+
+/** Extract plain text from a user/message session event. */
+function extractUserText(event) {
+  const data = event?.data || event || {}
+  const content = data.content
+  if (typeof content === 'string') return content.trim()
+  if (Array.isArray(content)) {
+    let out = ''
+    for (const b of content) {
+      if (b && b.type === 'text' && b.text) out += b.text
+    }
+    return out.trim()
+  }
+  return ''
 }
 
 /**
