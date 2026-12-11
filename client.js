@@ -213,14 +213,14 @@ window.__ModuleLoader__.load({
 
           function statusIcon(s) {
             if (s === 'completed') {
-              return h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, style: { flexShrink: 0, filter: 'drop-shadow(0 0 3px rgba(74,222,128,0.6))' } },
+              return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, style: { flexShrink: 0, filter: 'drop-shadow(0 0 3px rgba(74,222,128,0.6))' } },
                 h('circle', { cx: 8, cy: 8, r: 7, fill: 'rgba(74,222,128,0.18)', stroke: '#4ade80', strokeWidth: 1.5 }),
                 h('path', { d: 'M4.8 8.2l2.2 2.2 4.2-4.6', fill: 'none', stroke: '#4ade80', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }));
             }
             if (s === 'in_progress') {
               return h('span', {
                 style: {
-                  width: 12, height: 12, flexShrink: 0, borderRadius: '50%',
+                  width: 14, height: 14, flexShrink: 0, borderRadius: '50%',
                   background: 'rgba(250,204,21,0.35)', border: '1.5px solid #facc15',
                   boxShadow: '0 0 5px rgba(250,204,21,0.7)',
                   animation: 'enhance-pulse 1.2s ease-in-out infinite',
@@ -229,7 +229,7 @@ window.__ModuleLoader__.load({
               });
             }
             return h('span', {
-              style: { width: 12, height: 12, flexShrink: 0, borderRadius: '50%', border: '1.5px solid #64748b', display: 'inline-block' },
+              style: { width: 14, height: 14, flexShrink: 0, borderRadius: '50%', border: '1.5px solid #64748b', display: 'inline-block' },
             });
           }
 
@@ -272,9 +272,9 @@ window.__ModuleLoader__.load({
               'aria-label': label,
               style: {
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                height: 16, minWidth: 16, padding: '0 3px', borderRadius: 4,
+                height: 20, minWidth: 20, padding: '0 4px', borderRadius: 5,
                 border: '1px solid rgba(148,163,184,0.3)', background: 'rgba(148,163,184,0.07)',
-                color: color || '#94a3b8', cursor: 'pointer', fontSize: 9, fontWeight: 700,
+                color: color || '#94a3b8', cursor: 'pointer', fontSize: 10, fontWeight: 700,
                 fontFamily: 'monospace', lineHeight: 1, transition: 'all 0.15s', flexShrink: 0,
               },
               onMouseEnter: function(e) { e.currentTarget.style.borderColor = accent; e.currentTarget.style.color = accent; },
@@ -284,18 +284,18 @@ window.__ModuleLoader__.load({
 
           // ----- Panel geometry per layout -----
           var panelStyle = {
-            borderRadius: 9,
+            borderRadius: 10,
             border: '1px solid ' + accent,
             background: 'rgba(15,15,25,0.94)',
             boxShadow: '0 0 8px ' + (state.mode === 'quick' ? 'rgba(167,139,250,0.3)' : 'rgba(96,165,250,0.3)'),
-            fontSize: 11,
+            fontSize: 12,
             color: '#e2e8f0',
             overflow: 'hidden',
           };
           if (isSide) {
             panelStyle.position = 'fixed';
-            panelStyle.width = 264;
-            panelStyle.maxHeight = 'min(62vh, 500px)';
+            panelStyle.width = 280;
+            panelStyle.maxHeight = 'min(62vh, 520px)';
             panelStyle.zIndex = 2147483000;
             panelStyle.display = 'flex';
             panelStyle.flexDirection = 'column';
@@ -308,42 +308,43 @@ window.__ModuleLoader__.load({
             panelStyle.width = '100%';
           }
 
-          var listMaxHeight = isSide ? 'calc(min(62vh, 500px) - 30px)' : 150;
+          var listMaxHeight = isSide ? 'calc(min(62vh, 520px) - 36px)' : 220;
 
           var panel = h('div', { style: panelStyle },
             // Header
             h('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', cursor: 'pointer', flexShrink: 0 },
+              style: { display: 'flex', alignItems: 'center', gap: 7, padding: '7px 10px', cursor: 'pointer', flexShrink: 0 },
               onClick: function() { setExpandedOverride(!expanded); },
             },
-              h('svg', { viewBox: '0 0 24 24', width: 12, height: 12, fill: 'none', stroke: '#facc15', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px rgba(250,204,21,0.6))', flexShrink: 0 } },
+              h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', stroke: '#facc15', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px rgba(250,204,21,0.6))', flexShrink: 0 } },
                 h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'rgba(250,204,21,0.3)' })),
-              h('span', { style: { fontWeight: 700, fontSize: 10, letterSpacing: 0.2, whiteSpace: 'nowrap' } }, 'Task Plan'),
+              h('span', { style: { fontWeight: 700, fontSize: 11, letterSpacing: 0.2, whiteSpace: 'nowrap' } }, 'Task Plan'),
               isLive
-                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 3, fontSize: 8, fontWeight: 700, color: '#4ade80', fontFamily: 'monospace', flexShrink: 0 } },
-                    h('span', { style: { width: 5, height: 5, borderRadius: '50%', background: '#4ade80', boxShadow: '0 0 4px rgba(74,222,128,0.9)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
+                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 3, fontSize: 9, fontWeight: 700, color: '#4ade80', fontFamily: 'monospace', flexShrink: 0 } },
+                    h('span', { style: { width: 6, height: 6, borderRadius: '50%', background: '#4ade80', boxShadow: '0 0 4px rgba(74,222,128,0.9)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
                     'LIVE')
-                : h('span', { style: { fontSize: 8, fontWeight: 700, color: '#64748b', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
+                : h('span', { style: { fontSize: 9, fontWeight: 700, color: '#64748b', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
+              // Expand/collapse — alone on the left side
+              iconBtn('toggle', expanded ? 'Collapse task list' : 'Expand task list', function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
               // Weighted progress bar
-              h('div', { style: { flex: 1, height: 5, borderRadius: 3, background: 'rgba(148,163,184,0.15)', overflow: 'hidden', minWidth: 40 } },
+              h('div', { style: { flex: 1, height: 7, borderRadius: 4, background: 'rgba(148,163,184,0.15)', overflow: 'hidden', minWidth: 40 } },
                 h('div', { style: {
-                  width: pct + '%', height: '100%', borderRadius: 3,
+                  width: pct + '%', height: '100%', borderRadius: 4,
                   background: allDone ? 'linear-gradient(90deg,#4ade80,#22c55e)' : 'linear-gradient(90deg,' + accent + ',#facc15)',
                   boxShadow: allDone ? '0 0 5px rgba(74,222,128,0.7)' : '0 0 5px rgba(250,204,21,0.5)',
                   transition: 'width 0.5s ease',
                 } })),
-              h('span', { style: { fontFamily: 'monospace', fontSize: 9, color: '#94a3b8', whiteSpace: 'nowrap', flexShrink: 0 } },
+              h('span', { style: { fontFamily: 'monospace', fontSize: 10, color: '#94a3b8', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], accent),
               iconBtn('clear', 'Clear all tasks (cancel this development)', clearAll, '⌫', '#f87171'),
               iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
               iconBtn('export-json', 'Export task log as JSON', exportJson, '{}'),
-              iconBtn('toggle', expanded ? 'Collapse task list' : 'Expand task list', function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
               iconBtn('close', 'Dismiss this task plan', function() { setDismissedRev(state.rev); }, '×'),
             ),
 
             // Rows
-            expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '2px 8px 6px', borderTop: '1px solid rgba(148,163,184,0.1)' } },
+            expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '4px 10px 8px', borderTop: '1px solid rgba(148,163,184,0.1)' } },
               rows.map(function(row, idx) {
                 var deps = row.dependsOn || [];
                 var isAuto = !!row.auto;
@@ -356,8 +357,8 @@ window.__ModuleLoader__.load({
                 return h('div', {
                   key: row.id + '-' + idx,
                   style: {
-                    display: 'flex', alignItems: 'flex-start', gap: 6,
-                    padding: '2px 0',
+                    display: 'flex', alignItems: 'flex-start', gap: 7,
+                    padding: '4px 0',
                     marginLeft: deps.length ? 8 : 0,
                     borderLeft: deps.length ? '2px solid rgba(96,165,250,0.3)' : isAuto ? '2px solid rgba(251,146,60,0.5)' : '2px solid transparent',
                     opacity: row.status === 'pending' && blocked ? 0.5 : 1,
@@ -367,7 +368,7 @@ window.__ModuleLoader__.load({
                   h('span', { style: { display: 'flex', paddingTop: 2 } }, statusIcon(row.status)),
                   h('span', {
                     style: {
-                      flex: 1, lineHeight: 1.4, fontSize: 11,
+                      flex: 1, lineHeight: 1.5, fontSize: 12,
                       textDecoration: row.status === 'completed' ? 'line-through' : 'none',
                       color: row.status === 'completed' ? '#64748b' : isAuto ? '#fdba74' : row.status === 'in_progress' ? '#fde68a' : '#e2e8f0',
                     },
@@ -404,8 +405,19 @@ window.__ModuleLoader__.load({
             return ReactDOM.createPortal(panel, document.body);
           }
           if (isSide) return panel;
-          // Bottom layout: own full-width row below the composer info row.
-          return h('div', { style: { width: '100%', order: 99, display: 'flex' } }, panel);
+          // Bottom layout: own full-width row below the composer info row,
+          // widened with negative margins to exactly match the prompt input
+          // card (the dock is inset by 4x --dsh-composer-dock-inset).
+          return h('div', {
+            style: {
+              width: 'calc(100% + var(--dsh-composer-dock-inset, 0px) * 4)',
+              marginLeft: 'calc(var(--dsh-composer-dock-inset, 0px) * -2)',
+              marginRight: 'calc(var(--dsh-composer-dock-inset, 0px) * -2)',
+              maxWidth: 'var(--dsh-composer-card-max-width, none)',
+              order: 99,
+              display: 'flex',
+            },
+          }, panel);
         }
 
         function EnhancePromptButton(props) {
