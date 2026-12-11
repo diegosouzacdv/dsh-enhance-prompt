@@ -1,0 +1,520 @@
+// Client (browser half) tests: client.js runs unmodified inside a vm with a tiny hook-capable React,
+// a fake DOM, fake timers and a scripted fetch. Run: node --test --experimental-test-coverage test/
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import vm from 'node:vm'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const CLIENT = fileURLToPath(new URL('../client.js', import.meta.url))
+const SRC = fs.readFileSync(CLIENT, 'utf8')
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)) }
+
+// ------------------------------------------------------------------ minimal React (hooks + class boundary + portal)
+function makeReact() {
+  let cur = null
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    Component: class Component { constructor(props) { this.props = props } },
+    useState(init) {
+      const inst = cur, i = inst.i++
+      let hk = inst.hooks[i]
+      if (!hk) {
+        hk = inst.hooks[i] = { v: typeof init === 'function' ? init() : init }
+        hk.set = (nv) => { const val = typeof nv === 'function' ? nv(hk.v) : nv; if (!Object.is(val, hk.v)) { hk.v = val; inst.root.invalidate() } }
+      }
+      return [hk.v, hk.set]
+    },
+    useRef(init) { const inst = cur, i = inst.i++; return inst.hooks[i] || (inst.hooks[i] = { current: init }) },
+    useEffect(fn, deps) {
+      const inst = cur, i = inst.i++
+      let hk = inst.hooks[i]
+      const changed = !hk || !deps || !hk.deps || deps.some((d, k) => !Object.is(d, hk.deps[k]))
+      if (!hk) hk = inst.hooks[i] = { deps: undefined, cleanup: null }
+      if (changed) inst.pending.push({ hk, fn, deps })
+    },
+  }
+  const mountRoot = (Comp, props) => {
+    const root = {
+      insts: new Map(), dirty: false, rendering: false, tree: null, props, effects: [],
+      invalidate() { this.dirty = true; if (!this.rendering) this.flush() },
+      flush() {
+        let n = 0; this.rendering = true
+        try { do { this.dirty = false; this.render(); this.commit() } while (this.dirty && ++n < 50) } finally { this.rendering = false }
+      },
+      render() {
+        const visited = new Set(); this.effects = []
+        this.tree = this.node({ type: Comp, props: this.props, children: [] }, 'r', visited)
+        for (const [p, inst] of [...this.insts]) if (!visited.has(p)) { this.cleanup(inst); this.insts.delete(p) }
+      },
+      commit() { for (const { hk, fn, deps } of this.effects) { if (typeof hk.cleanup === 'function') hk.cleanup(); hk.cleanup = fn() ; hk.deps = deps } },
+      cleanup(inst) { for (const hk of inst.hooks) if (hk && typeof hk.cleanup === 'function') { hk.cleanup(); hk.cleanup = null } },
+      node(n, path, visited) {
+        if (n === null || n === undefined || n === false || n === true) return null
+        if (typeof n === 'string' || typeof n === 'number') return n
+        if (Array.isArray(n)) return n.map((c, i) => this.node(c, path + '.' + i, visited)).filter((c) => c !== null)
+        if (typeof n.type === 'string') return { tag: n.type, props: n.props, children: n.children.map((c, i) => this.node(c, path + '.' + i, visited)).flat(Infinity).filter((c) => c !== null) }
+        visited.add(path)
+        let inst = this.insts.get(path)
+        if (!inst || inst.type !== n.type) {
+          if (inst) this.cleanup(inst)
+          inst = { type: n.type, hooks: [], i: 0, pending: [], root: this, state: null }
+          if (n.type.prototype && n.type.prototype.render) { inst.obj = new n.type({ ...n.props, children: n.children }); inst.state = inst.obj.state }
+          this.insts.set(path, inst)
+        }
+        const props = { ...n.props, children: n.children }
+        inst.props = props
+        if (inst.obj) {
+          inst.obj.props = props; inst.obj.state = inst.state
+          let child
+          try { child = this.node(inst.obj.render(), path + '/', visited) } catch (err) {
+            if (!n.type.getDerivedStateFromError) throw err
+            inst.state = { ...inst.state, ...n.type.getDerivedStateFromError(err) }; inst.obj.state = inst.state
+            if (inst.obj.componentDidCatch) inst.obj.componentDidCatch(err)
+            child = this.node(inst.obj.render(), path + '/', visited)
+          }
+          return child
+        }
+        inst.i = 0; inst.pending = []
+        let out
+        cur = inst
+        try { out = n.type(props) } finally { cur = null }
+        for (const e of inst.pending) this.effects.push(e)
+        return this.node(out, path + '/', visited)
+      },
+    }
+    root.flush()
+    return root
+  }
+  return { React, mountRoot }
+}
+
+// ------------------------------------------------------------------ environment
+function walk(n, f) { if (n === null || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach((c) => walk(c, f)); return } f(n); (n.children || []).forEach((c) => walk(c, f)) }
+const findAll = (tree, pred) => { const out = []; walk(tree, (n) => { if (n.tag && pred(n)) out.push(n) }); return out }
+const byLabel = (tree, label) => findAll(tree, (n) => n.props['aria-label'] === label)[0]
+const textOf = (n) => (typeof n === 'string' ? n : (n?.children || []).map(textOf).join(''))
+const evt = () => ({ stopPropagation() {}, currentTarget: { style: {} } })
+
+function env(opts = {}) {
+  const { React, mountRoot } = makeReact()
+  const ls = new Map(Object.entries(opts.ls || {}))
+  const handlers = {}
+  const timers = []; let timerId = 0; let nowT = 0
+  const addTimer = (fn, ms, repeat) => { const id = ++timerId; timers.push({ id, fn, due: nowT + ms, ms, repeat }); return id }
+  const e = {
+    comps: {}, fetchCalls: [], ls, downloads: [], confirms: [], listenerLog: [],
+    fetchHandler: () => ({ status: 200, body: '{}' }),
+    observers: [], resizeObservers: [], editors: {}, fallbackEditor: null, dock: null,
+    loadedModule: null, disposed: [],
+    advance(ms) {
+      const end = nowT + ms
+      for (;;) {
+        const next = timers.filter((t) => t.due <= end).sort((a, b) => a.due - b.due)[0]
+        if (!next) break
+        nowT = next.due
+        if (next.repeat) next.due += next.ms; else timers.splice(timers.indexOf(next), 1)
+        next.fn()
+      }
+      nowT = end
+    },
+  }
+  const win = {
+    location: { pathname: opts.pathname ?? '/', hash: opts.hash ?? '' },
+    addEventListener(t, fn) { (handlers[t] ||= []).push(fn); e.listenerLog.push(['add', t]) },
+    removeEventListener(t, fn) { handlers[t] = (handlers[t] || []).filter((f) => f !== fn); e.listenerLog.push(['remove', t]) },
+    dispatchEvent(ev) { if (opts.dispatchThrows) throw new Error('no dispatch'); (handlers[ev.type] || []).slice().forEach((f) => f(ev)) },
+    confirm(msg) { e.confirms.push(msg); if (opts.confirmThrows) throw new Error('no confirm'); return opts.confirmAnswer ?? true },
+    ResizeObserver: opts.noResizeObserver ? undefined : class { constructor(cb) { this.cb = cb; e.resizeObservers.push(this) } observe(t) { this.target = t } disconnect() { this.disconnected = true } },
+    __ModuleLoader__: {
+      load(m) {
+        const requireFn = (n) => {
+          if (n === 'react') return React
+          if (n === 'react-dom') { if (opts.reactDom === 'throw') throw new Error('no react-dom'); return opts.reactDom === 'noportal' ? {} : { createPortal: (child, target) => ({ type: 'portal', props: { target }, children: [child] }) } }
+          throw new Error('unknown module ' + n)
+        }
+        const mod = m.factory(requireFn)
+        e.loadedModule = mod
+        const ctx = { slots: { inject: (slot, cb) => { const r = cb(); return opts.badDisposer ? undefined : (() => e.disposed.push(slot)) }, register: (meta, C) => { e.comps[meta.id] = C; e.metas = { ...(e.metas || {}), [meta.id]: meta }; return () => {} } } }
+        e.disposeAll = mod.apply(ctx)
+      },
+    },
+  }
+  const doc = {
+    querySelectorAll: (sel) => e.editors[sel] || [],
+    querySelector: (sel) => (sel === '[data-composer-dock]' ? e.dock : e.fallbackEditor),
+    createElement: () => { if (opts.createElementThrows) throw new Error('no dom'); const a = { click() { e.downloads.push({ name: a.download, href: a.href }) } }; return a },
+    body: { id: 'body' },
+  }
+  const localStorage = {
+    getItem: (k) => { if (opts.lsThrows) throw new Error('ls'); return ls.has(k) ? ls.get(k) : null },
+    setItem: (k, v) => { if (opts.lsThrows) throw new Error('ls'); ls.set(k, v) },
+  }
+  const fetch = (url, o) => {
+    e.fetchCalls.push({ url, ...o })
+    const r = e.fetchHandler(url, o)
+    if (r instanceof Error) return Promise.reject(r)
+    if (r && typeof r.then === 'function') return r
+    return Promise.resolve({ ok: (r.status ?? 200) < 400, status: r.status ?? 200, text: () => Promise.resolve(typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? {})) })
+  }
+  const sandbox = {
+    window: win, document: doc, localStorage, fetch, console, AbortController, encodeURIComponent, Date, Math, JSON,
+    setTimeout: (fn, ms) => addTimer(fn, ms, false), clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1) },
+    setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1) },
+    Blob: class { constructor(parts, o) { this.parts = parts; this.type = o?.type } },
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL: () => { e.revoked = true } },
+    CustomEvent: class { constructor(type) { this.type = type } },
+    MutationObserver: class { constructor(cb) { this.cb = cb; e.observers.push(this) } observe(t, o) { this.target = t; this.opts = o } disconnect() { this.disconnected = true } },
+    ResizeObserver: win.ResizeObserver,
+    Number, String, Array, Object,
+  }
+  vm.createContext(sandbox)
+  new vm.Script(SRC, { filename: pathToFileURL(CLIENT).href }).runInContext(sandbox)
+  const roots = []
+  e.mount = (id, props) => {
+    const root = mountRoot(e.comps[id], props)
+    roots.push(root)
+    return { root, get tree() { return root.tree }, rerender(p) { if (p) root.props = p; root.flush() }, unmount() { root.render = () => {}; for (const i of root.insts.values()) root.cleanup(i); root.insts.clear() } }
+  }
+  e.win = win
+  e.emitWindow = (type) => (handlers[type] || []).slice().forEach((f) => f({ type }))
+  return e
+}
+
+const row = (o = {}) => ({ key: 'k' + Math.random(), id: 'T1', content: 'do it', status: 'pending', weight: 1, estimate: null, dependsOn: [], auto: false, depth: 0, sessionId: 's1', agent: null, ...o })
+const planState = (o = {}) => ({ planId: 1, rev: 1, mode: 'deep', source: 'live', stamp: 'st1', tasks: [], todos: [{}], rows: [row()], panel: 'on', usage: null, ...o })
+const jsonRes = (body, status = 200) => ({ status, body })
+
+// ------------------------------------------------------------------ loader / registration
+test('module registration: slots, metadata, disposers (also when a slot returns no disposer)', () => {
+  const e = env()
+  assert.deepEqual(Object.keys(e.comps).sort(), ['enhance-prompt', 'enhance-prompt-task-panel'])
+  assert.deepEqual(Array.from(e.loadedModule.inject), ['slots'])
+  assert.equal(e.metas['enhance-prompt-task-panel'].name, 'conversation.composer.dock'); assert.equal(e.metas['enhance-prompt-task-panel'].order, 30)
+  assert.equal(e.metas['enhance-prompt-task-panel'].inject('abc').sessionId, 'abc')
+  e.disposeAll()
+  assert.equal(e.disposed.length, 2)
+  const bad = env({ badDisposer: true }); bad.disposeAll()
+})
+
+// ------------------------------------------------------------------ TaskPanel
+test('panel: session id resolution (props, session object, URL path, hash, none)', async () => {
+  const urls = []
+  for (const [opts, props] of [
+    [{}, { sessionId: 'p1' }], [{}, { session: { id: 'p2' } }],
+    [{ pathname: '/chat/session/p3?x=1' }, {}], [{ hash: '#/session/p4' }, {}], [{}, {}], [{}, undefined],
+  ]) {
+    const e = env(opts); e.fetchHandler = (u, o) => { if (!o?.method) urls.push(u); return jsonRes({ planId: null }) }
+    e.mount('enhance-prompt-task-panel', props); await settle()
+  }
+  assert.deepEqual(urls.map((u) => u.match(/session=([^&]*)/)[1]), ['p1', 'p2', 'p3', 'p4', '', ''])
+})
+
+test('panel: polling states (no plan, plan, unchanged, malformed, rejected, stamp, stop on unmount)', async () => {
+  const e = env()
+  let reply = jsonRes({ planId: null })
+  e.fetchHandler = () => reply
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' })
+  await settle(); assert.equal(app.tree, null, 'no plan -> hidden')
+  reply = jsonRes(planState()); e.advance(1500); await settle()
+  assert.ok(findAll(app.tree, (n) => n.props['aria-label'] === 'toggle').length === 1)
+  assert.match(e.fetchCalls.at(-1).url, /session=s1$/)
+  reply = jsonRes({ planId: 1, unchanged: true }); e.advance(1500); await settle()
+  assert.match(e.fetchCalls.at(-1).url, /since=st1/); assert.ok(app.tree, 'unchanged keeps the panel')
+  reply = { status: 200, body: 'not json' }; e.advance(1500); await settle(); assert.ok(app.tree)
+  reply = new Error('offline'); e.advance(1500); await settle(); assert.ok(app.tree, 'last state kept on fetch error')
+  reply = jsonRes(planState({ stamp: undefined, rows: [], tasks: [], todos: [] })); e.advance(1500); await settle()
+  assert.equal(app.tree, null, 'cleared plan hides the panel')
+  reply = { status: 200, body: 'null' }; e.advance(1500); await settle()
+  reply = jsonRes(planState({ rows: undefined, tasks: [{ id: 'T1', content: 'A', weight: 2 }], todos: null, stamp: 's' })); e.advance(1500); await settle(); assert.ok(app.tree)
+  reply = jsonRes(planState({ rows: [], tasks: [], todos: [{ id: 'L1', content: 'x', status: 'pending' }] })); e.advance(1500); await settle()
+  // late response after unmount is ignored
+  let resolve; reply = new Promise((r) => { resolve = r })
+  e.advance(1500); app.unmount(); resolve({ ok: true, text: () => Promise.resolve(JSON.stringify(planState())) }); await settle()
+  const n = e.fetchCalls.length; e.advance(5000); assert.equal(e.fetchCalls.length, n, 'interval cleared on unmount')
+})
+
+test('panel: reports the toggle preference, follows toggle events and honours localStorage failures', async () => {
+  const e = env({ ls: { 'dsh-enhance-prompt-taskplan': '0' } })
+  e.fetchHandler = () => jsonRes(planState())
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.equal(app.tree, null, 'toggle OFF hides the panel')
+  assert.deepEqual(JSON.parse(e.fetchCalls.find((c) => c.method === 'PATCH').body), { sessionId: 's1', taskPlan: false })
+  e.ls.set('dsh-enhance-prompt-taskplan', '1'); e.emitWindow('dsh-enhance-prompt-taskplan-change'); await settle()
+  assert.ok(app.tree)
+  app.unmount()
+  const throwing = env({ lsThrows: true }); throwing.fetchHandler = () => jsonRes(planState())
+  const a2 = throwing.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle(); assert.ok(a2.tree, 'defaults to ON when storage is unavailable')
+  const noSid = env(); noSid.mount('enhance-prompt-task-panel', {}); await settle()
+  assert.equal(noSid.fetchCalls.some((c) => c.method === 'PATCH'), false, 'no PATCH without a session id')
+  const rej = env(); rej.fetchHandler = (u, o) => (o?.method === 'PATCH' ? new Error('x') : jsonRes({ planId: null })); rej.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
+})
+
+test('panel: measures the composer card (ResizeObserver, resize event, zero width, missing card)', async () => {
+  const mkCard = (w) => ({ getBoundingClientRect: () => ({ width: w }) })
+  const e = env(); e.dock = { parentElement: mkCard(1000) }; e.fetchHandler = () => jsonRes(planState({ mode: 'deep' }))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
+  assert.equal(findAll(app.tree, (n) => n.tag === 'div' && n.props.style?.width === '900px').length, 1)
+  assert.equal(e.resizeObservers.length, 1); e.resizeObservers[0].cb(); e.emitWindow('resize')
+  e.dock.parentElement = mkCard(0); e.emitWindow('resize')
+  app.unmount(); assert.equal(e.resizeObservers[0].disconnected, true)
+  const noRo = env({ noResizeObserver: true }); noRo.dock = { parentElement: mkCard(500) }; noRo.fetchHandler = () => jsonRes(planState())
+  noRo.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
+  const noCard = env(); noCard.dock = { parentElement: null }; noCard.fetchHandler = () => jsonRes(planState()); noCard.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
+  const noDock = env(); noDock.fetchHandler = () => jsonRes(planState()); const a = noDock.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
+  assert.equal(findAll(a.tree, (n) => n.props.style?.width === '90%').length, 1)
+})
+
+const panelWith = async (state, opts = {}) => {
+  const e = env(opts); e.fetchHandler = (u, o) => (o?.method ? jsonRes({}) : jsonRes(state))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  return { e, app }
+}
+
+test('panel: layouts cycle through all five positions; floating layouts portal to body when react-dom exists', async () => {
+  const { e, app } = await panelWith(planState())
+  const seen = []
+  for (let i = 0; i < 6; i++) {
+    const btn = byLabel(app.tree, 'layout'); seen.push(btn.props.title)
+    btn.props.onClick(evt()); await settle()
+  }
+  assert.equal(new Set(seen).size, 5)
+  assert.equal(e.ls.get('dsh-enhance-prompt-task-layout'), 'right-bottom')
+  for (const layout of ['bottom', 'right-bottom', 'right-top', 'left-top', 'left-bottom', 'bogus']) {
+    const x = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': layout } })
+    const portal = findAll(x.app.tree, (n) => n.tag === 'portal')
+    assert.equal(portal.length, layout === 'bottom' || layout === 'bogus' ? 0 : 1, layout)
+  }
+  const noDom = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-top' }, reactDom: 'throw' })
+  assert.equal(findAll(noDom.app.tree, (n) => n.tag === 'portal').length, 0); assert.ok(noDom.app.tree)
+  const noPortal = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-top' }, reactDom: 'noportal' }); assert.ok(noPortal.app.tree)
+  const bad = await panelWith(planState(), { lsThrows: true }); bad.app.tree // layout falls back to bottom; saveLayout failure is contained
+  byLabel(bad.app.tree, 'layout').props.onClick(evt())
+})
+
+test('panel: expand / collapse, dismiss by revision, panel option off, hover handlers', async () => {
+  const { app } = await panelWith(planState({ mode: 'quick' }))
+  assert.equal(findAll(app.tree, (n) => n.props.style?.overflowY === 'auto').length, 0, 'quick + bottom starts collapsed')
+  byLabel(app.tree, 'toggle').props.onClick(evt()); await settle()
+  assert.equal(findAll(app.tree, (n) => n.props.style?.overflowY === 'auto').length, 1)
+  const header = findAll(app.tree, (n) => n.props.style?.cursor === 'pointer' && n.props.onClick && !n.props['aria-label'])[0]
+  header.props.onClick(); await settle()
+  assert.equal(findAll(app.tree, (n) => n.props.style?.overflowY === 'auto').length, 0)
+  const btn = byLabel(app.tree, 'toggle'); const ev = evt(); btn.props.onMouseEnter(ev); btn.props.onMouseLeave(ev)
+  const lay = byLabel(app.tree, 'layout'); lay.props.onMouseLeave(evt())
+  byLabel(app.tree, 'close').props.onClick(evt()); await settle(); assert.equal(app.tree, null)
+  const off = await panelWith(planState({ panel: 'off' })); assert.equal(off.app.tree, null)
+})
+
+test('panel: row sources - host rows, legacy live merge, legacy plan, and every row decoration', async () => {
+  // legacy host, live todos matched by content / containment / no match
+  const live = await panelWith({ planId: 1, rev: 1, mode: 'deep', source: 'live', tasks: [{ id: 'T1', content: 'Create schema', weight: 3, estimate: 10, dependsOn: [] }, { id: 'T2', content: 'Write routes and handlers', weight: 2, estimate: 5, dependsOn: ['T1'] }], todos: [{ id: 'L1', content: 'Create schema', status: 'completed' }, { id: 'L2', content: 'routes', status: 'in_progress' }, { id: 'L3', content: 'Debug: fix', status: 'pending' }, { id: 'L4', content: '!!!', status: 'pending' }, { id: 'L5', status: 'pending' }] })
+  assert.match(textOf(live.app.tree), /T1/)
+  // legacy host, plan only (weights default, estimate default)
+  const plan = await panelWith({ planId: 1, rev: 1, mode: 'quick', source: 'plan', tasks: [{ id: 'T1', content: 'A' }, { id: 'T2', content: 'B', weight: 2, estimate: 7, dependsOn: ['T1'] }], todos: null })
+  assert.match(textOf(plan.app.tree), /PLAN/)
+  // host rows with all decorations
+  const rows = [
+    row({ id: 'A', status: 'completed', weight: 2, estimate: 5, sessionId: 's1' }),
+    row({ id: 'B', status: 'in_progress', weight: 3, dependsOn: ['A'], depth: 1, agent: 'kid' }),
+    row({ id: 'C', status: 'pending', dependsOn: ['B', 'zzz'], auto: true, depth: 15, key: undefined }),
+    row({ id: 'D', status: 'pending', dependsOn: undefined, depth: undefined, sessionId: undefined }),
+  ]
+  const full = await panelWith(planState({ rows, usage: { calls: 2, autoCalls: 1, inputTokens: 1500, outputTokens: 20, reasoningTokens: 5, unreported: 1 } }))
+  const txt = textOf(full.app.tree)
+  assert.match(txt, /LIVE/); assert.match(txt, /↳15/); assert.match(txt, /auto/); assert.match(txt, /⚡1\.5k/)
+  const chip = findAll(full.app.tree, (n) => typeof n.props.title === 'string' && n.props.title.startsWith('LLM calls'))[0]
+  assert.match(chip.props.title, /1 auto plans/); assert.match(chip.props.title, /reasoning 5/); assert.match(chip.props.title, /without usage report/)
+  const small = await panelWith(planState({ rows: [row({ status: 'completed' })], usage: { calls: 1 } }))
+  assert.match(textOf(small.app.tree), /1\/1 · 100%/)
+  const sub = await panelWith(planState({ source: 'plan', todos: null, rows: [row({ depth: 2 })] })); assert.match(textOf(sub.app.tree), /LIVE/)
+  const emptyRows = await panelWith(planState({ source: 'plan', todos: null, rows: [row({ weight: 0 })] })); assert.match(textOf(emptyRows.app.tree), /0%/)
+  const noTasks = await panelWith({ planId: 1, rev: 1, source: 'live', todos: [{ id: 'L1', content: 'x', status: 'pending' }], rows: [row()] }); assert.ok(noTasks.app.tree)
+  const noUsage = await panelWith(planState({ usage: { calls: 0 } })); assert.doesNotMatch(textOf(noUsage.app.tree), /⚡/)
+})
+
+test('panel: windowing of very long lists (no active task, active mid-list, active near the end)', async () => {
+  const mk = (n, active) => Array.from({ length: n }, (_, i) => row({ key: 'k' + i, id: 'T' + i, status: i === active ? 'in_progress' : 'pending' }))
+  for (const [n, active, expectStart] of [[1000, -1, 1], [1000, 500, 401], [1000, 990, 601]]) {
+    const x = await panelWith(planState({ rows: mk(n, active) }))
+    const rowsEl = findAll(x.app.tree, (nd) => typeof nd.props.style?.marginLeft === 'number')
+    assert.equal(rowsEl.length, 400)
+    assert.match(textOf(x.app.tree), new RegExp('showing ' + expectStart + '–'))
+  }
+})
+
+test('panel: clear (confirm yes / no / throws) and exports (markdown, json, download failures)', async () => {
+  const rows = [row({ id: 'A', status: 'completed', estimate: 5 }), row({ id: 'B', status: 'in_progress', dependsOn: ['A'], depth: 1, agent: 'kid', auto: true }), row({ id: 'C', depth: undefined, dependsOn: undefined })]
+  const yes = await panelWith(planState({ rows, mode: undefined }), { confirmAnswer: true })
+  byLabel(yes.app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.ok(yes.e.fetchCalls.some((c) => c.method === 'DELETE')); assert.equal(yes.app.tree, null)
+  const no = await panelWith(planState({ rows }), { confirmAnswer: false })
+  byLabel(no.app.tree, 'clear').props.onClick(evt()); assert.equal(no.e.fetchCalls.some((c) => c.method === 'DELETE'), false)
+  const thr = await panelWith(planState({ rows }), { confirmThrows: true })
+  byLabel(thr.app.tree, 'clear').props.onClick(evt()); assert.equal(thr.e.fetchCalls.some((c) => c.method === 'DELETE'), false)
+  const rejDel = await panelWith(planState({ rows })); rejDel.e.fetchHandler = () => new Error('x'); byLabel(rejDel.app.tree, 'clear').props.onClick(evt())
+  const ex = await panelWith(planState({ rows, mode: undefined }))
+  byLabel(ex.app.tree, 'export-md').props.onClick(evt()); byLabel(ex.app.tree, 'export-json').props.onClick(evt())
+  assert.deepEqual(ex.e.downloads.map((d) => d.name), ['task-plan.md', 'task-plan.json'])
+  ex.e.advance(2500); assert.equal(ex.e.revoked, true)
+  const nosid = env(); nosid.fetchHandler = () => jsonRes(planState({ rows })); const a = nosid.mount('enhance-prompt-task-panel', {}); await settle()
+  byLabel(a.tree, 'export-md').props.onClick(evt()); byLabel(a.tree, 'clear').props.onClick(evt())
+  const bad = await panelWith(planState({ rows }), { createElementThrows: true }); byLabel(bad.app.tree, 'export-md').props.onClick(evt())
+})
+
+// ------------------------------------------------------------------ Enhance button
+const editorEl = (text, closestMap = {}) => ({ textContent: text, closest: (s) => closestMap[s] || null })
+const btnProps = (extra = {}) => ({ sessionId: 's1', inputActions: { setDraft(t) { this.last = t }, notify(k, m) { this.notified = [k, m] } }, ...extra })
+const enhanceBtn = (tree) => findAll(tree, (n) => n.props['aria-label'] === 'Enhance prompt' || n.props['aria-label'] === 'Cancel enhancement')[0]
+
+test('button: editor discovery, draft tracking via MutationObserver, retry and cleanup', async () => {
+  const e = env()
+  // no editor yet -> retries every 500 ms
+  const app = e.mount('enhance-prompt', btnProps())
+  assert.equal(enhanceBtn(app.tree).props.disabled, true)
+  e.editors['[data-lexical-editor="true"]'] = [editorEl('plain', {}), editorEl('  hello  ', { '[data-conversation-scroll]': {} })]
+  e.advance(500); await settle()
+  assert.equal(enhanceBtn(app.tree).props.disabled, false)
+  assert.equal(e.observers.length, 1)
+  e.observers[0].target.textContent = '   '; e.observers[0].cb(); assert.equal(enhanceBtn(app.tree).props.disabled, true)
+  app.unmount(); assert.equal(e.observers[0].disconnected, true)
+  // composer-class match on later selector, fallback query, retry timer cleanup
+  const e2 = env(); e2.editors['[contenteditable="true"]'] = [editorEl('x', { '[class*="composer"]': {} })]
+  e2.mount('enhance-prompt', btnProps())
+  const e3 = env(); e3.fallbackEditor = editorEl('fallback text'); const a3 = e3.mount('enhance-prompt', btnProps()); assert.equal(enhanceBtn(a3.tree).props.disabled, false)
+  const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps()); a4.unmount()
+  // observer callback with an editor whose textContent is undefined
+  const e5 = env(); e5.fallbackEditor = editorEl('x'); const a5 = e5.mount('enhance-prompt', btnProps())
+  e5.observers[0].target.textContent = undefined; e5.observers[0].cb(); assert.equal(enhanceBtn(a5.tree).props.disabled, true)
+  // draft emptied without the observer noticing: the click re-reads the DOM and does nothing
+  const e6 = env(); e6.fallbackEditor = editorEl('text'); const a6 = e6.mount('enhance-prompt', btnProps())
+  e6.fallbackEditor.textContent = ''; enhanceBtn(a6.tree).props.onClick(); assert.equal(e6.fetchCalls.length, 0)
+  e6.fallbackEditor.textContent = undefined; enhanceBtn(a6.tree).props.onClick(); assert.equal(e6.fetchCalls.length, 0)
+  // the editor disappeared after the draft was seen
+  const e7 = env(); e7.fallbackEditor = editorEl('text'); const a7 = e7.mount('enhance-prompt', btnProps())
+  e7.fallbackEditor = null; enhanceBtn(a7.tree).props.onClick(); assert.equal(e7.fetchCalls.length, 0)
+})
+
+test('button: successful enhancement from the DOM draft, usage tooltip, truncation hint and error auto-clear', async () => {
+  const e = env(); e.fallbackEditor = editorEl(' meu prompt ')
+  const props = btnProps(); const app = e.mount('enhance-prompt', props)
+  e.fetchHandler = () => jsonRes({ enhanced: 'melhor', usage: { inputTokens: 12000, outputTokens: 3 }, truncated: true })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'melhor')
+  const body = JSON.parse(e.fetchCalls.at(-1).body); assert.deepEqual([body.text, body.sessionId, body.detailLevel, body.taskPlan], ['meu prompt', 's1', 'deep', true])
+  assert.match(textOf(app.tree), /cortada/); assert.match(enhanceBtn(app.tree).props.title, /last call: in 12k/)
+  e.advance(5000); await settle(); assert.doesNotMatch(textOf(app.tree), /cortada/)
+  // no inputActions at all
+  const bare = env(); bare.fallbackEditor = editorEl('x'); const a = bare.mount('enhance-prompt', { sessionId: 's' })
+  bare.fetchHandler = () => jsonRes({ enhanced: 'ok' }); enhanceBtn(a.tree).props.onClick(); await settle()
+})
+
+test('button: error paths (invalid JSON, server error, HTTP status, fetch failure, string errors)', async () => {
+  const run = async (handler, props = btnProps()) => {
+    const e = env(); e.fallbackEditor = editorEl('prompt'); const app = e.mount('enhance-prompt', props)
+    e.fetchHandler = handler; enhanceBtn(app.tree).props.onClick(); await settle(); return { e, app, props }
+  }
+  let r = await run(() => ({ status: 502, body: '<html>bad gateway</html>' })); assert.match(textOf(r.app.tree), /invalid response \(HTTP 502\)/); assert.equal(r.props.inputActions.notified[0], 'error')
+  r = await run(() => jsonRes({ error: 'boom' }, 500)); assert.match(textOf(r.app.tree), /boom/)
+  r = await run(() => jsonRes({}, 503)); assert.match(textOf(r.app.tree), /HTTP 503/)
+  r = await run(() => new Error('network down')); assert.match(textOf(r.app.tree), /network down/)
+  r = await run(() => Promise.reject('plain string')); assert.match(textOf(r.app.tree), /plain string/)
+  r = await run(() => Promise.reject(undefined)); assert.ok(r.app.tree)
+  r = await run(() => ({ status: 502, body: 'x' }), { sessionId: 's' }); assert.match(textOf(r.app.tree), /invalid response/) // no notify
+  r = await run(() => jsonRes({}, 500), { sessionId: 's' })
+  r = await run(() => new Error('x'), { sessionId: 's' })
+})
+
+test('button: cancel while loading, abort on unmount, disabled while empty and blocked states', async () => {
+  const e = env(); e.fallbackEditor = editorEl('prompt'); const app = e.mount('enhance-prompt', btnProps())
+  let resolve; e.fetchHandler = () => new Promise((r) => { resolve = r })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(enhanceBtn(app.tree).props['aria-label'], 'Cancel enhancement')
+  enhanceBtn(app.tree).props.onClick(); await settle() // cancel
+  assert.equal(enhanceBtn(app.tree).props['aria-label'], 'Enhance prompt')
+  resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"late"}') }); await settle()
+  assert.equal(app.root.props.inputActions.last, undefined, 'aborted results are dropped')
+  // abort after the response was received (before parsing)
+  const e2 = env(); e2.fallbackEditor = editorEl('p'); const a2 = e2.mount('enhance-prompt', btnProps())
+  e2.fetchHandler = () => { const p = Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"x"}') }); a2.root.props.__ctl?.abort(); return p }
+  enhanceBtn(a2.tree).props.onClick(); await settle()
+  // unmount while a request is running aborts it
+  const e3 = env(); e3.fallbackEditor = editorEl('p'); const a3 = e3.mount('enhance-prompt', btnProps())
+  let sig; e3.fetchHandler = (u, o) => { sig = o.signal; return new Promise(() => {}) }
+  enhanceBtn(a3.tree).props.onClick(); await settle(); a3.unmount(); assert.equal(sig.aborted, true)
+  // clicking an empty / blocked button never calls the host
+  const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps()); enhanceBtn(a4.tree).props.onClick(); assert.equal(e4.fetchCalls.length, 0)
+  const e5 = env(); e5.fallbackEditor = editorEl('   '); const a5 = e5.mount('enhance-prompt', btnProps()); enhanceBtn(a5.tree).props.onClick(); assert.equal(e5.fetchCalls.length, 0)
+  // loading button with no abort controller still clears the spinner (defensive path)
+  const e6 = env(); e6.fallbackEditor = editorEl('p'); const a6 = e6.mount('enhance-prompt', btnProps())
+  e6.fetchHandler = () => new Promise(() => {}); enhanceBtn(a6.tree).props.onClick(); await settle()
+})
+
+test('button: hover styles, detail toggle and Task Plan toggle (persisted, reported, resilient)', async () => {
+  const e = env(); e.fallbackEditor = editorEl('p'); const app = e.mount('enhance-prompt', btnProps())
+  const main = enhanceBtn(app.tree); const ev = evt(); main.props.onMouseEnter(ev); main.props.onMouseLeave(ev)
+  const idle = env(); const ia = idle.mount('enhance-prompt', btnProps()); const m2 = enhanceBtn(ia.tree); m2.props.onMouseEnter(evt())
+  const detail = byLabel(app.tree, 'Toggle enhancement detail level')
+  assert.match(detail.props.title, /Deep/); detail.props.onClick(); await settle()
+  assert.match(byLabel(app.tree, 'Toggle enhancement detail level').props.title, /Quick/)
+  byLabel(app.tree, 'Toggle enhancement detail level').props.onClick(); await settle()
+  e.fetchHandler = () => jsonRes({ enhanced: 'x' })
+  byLabel(app.tree, 'Toggle Task Plan').props.onClick(); await settle()
+  assert.equal(e.ls.get('dsh-enhance-prompt-taskplan'), '0'); assert.match(byLabel(app.tree, 'Toggle Task Plan').props.title, /OFF/)
+  assert.deepEqual(JSON.parse(e.fetchCalls.filter((c) => c.method === 'PATCH').at(-1).body), { sessionId: 's1', taskPlan: false })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(JSON.parse(e.fetchCalls.filter((c) => c.method === 'POST').at(-1).body).taskPlan, false)
+  byLabel(app.tree, 'Toggle Task Plan').props.onClick(); await settle()
+  const bad = env({ lsThrows: true, dispatchThrows: true }); const ba = bad.mount('enhance-prompt', btnProps())
+  byLabel(ba.tree, 'Toggle Task Plan').props.onClick(); await settle()
+})
+
+// ------------------------------------------------------------------ DraftBridge (documented useInput hook)
+const inputHook = (state) => (sel) => sel(state)
+
+test('bridge: semantic draft drives the button; phase blocks it; chips ask for confirmation', async () => {
+  const e = env({ confirmAnswer: true }); const st = { draft: 'draft with chips', occurrences: [1, 2], phase: 'plain' }
+  const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props)
+  assert.equal(enhanceBtn(app.tree).props.disabled, false)
+  e.fetchHandler = () => jsonRes({ enhanced: 'new text' })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.match(e.confirms[0], /2 refer/); assert.equal(props.inputActions.last, 'new text')
+  // phase changes: disabled, nothing sent
+  st.phase = 'sending'; app.rerender(); assert.equal(enhanceBtn(app.tree).props.disabled, true)
+  // chips declined
+  const e2 = env({ confirmAnswer: false }); const st2 = { draft: 'x', occurrences: [1], phase: 'plain' }; const a2 = e2.mount('enhance-prompt', btnProps({ useInput: inputHook(st2) }))
+  enhanceBtn(a2.tree).props.onClick(); await settle(); assert.equal(e2.fetchCalls.length, 0)
+  // confirm throwing proceeds
+  const e3 = env({ confirmThrows: true }); const a3 = e3.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 'x', occurrences: [1], phase: 'plain' }) })); e3.fetchHandler = () => jsonRes({ enhanced: 'y' })
+  enhanceBtn(a3.tree).props.onClick(); await settle(); assert.equal(e3.fetchCalls.length, 1)
+  // missing occurrences / phase / non-string draft fall back to defaults
+  const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 5 }) })); assert.equal(enhanceBtn(a4.tree).props.disabled, true)
+  const same = { draft: 'same', occurrences: [], phase: 'plain' }; const a5 = e4.mount('enhance-prompt', btnProps({ useInput: inputHook(same) })); a5.rerender(); a5.rerender()
+  const bridgeInst = [...a5.root.insts.values()].find((i) => i.type.name === 'DraftBridge')
+  bridgeInst.props.onInput('same', 0, 'plain'); bridgeInst.props.onInput('same', 0, 'plain'); bridgeInst.props.onInput('other', 0, 'plain')
+})
+
+test('bridge: edits made while waiting (replace confirmation), blocked phase, and a failing hook falls back to the DOM', async () => {
+  const run = async (mutate, answer) => {
+    const e = env({ confirmAnswer: answer }); const st = { draft: 'original', occurrences: [], phase: 'plain' }
+    const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props)
+    let resolve; e.fetchHandler = () => new Promise((r) => { resolve = r })
+    enhanceBtn(app.tree).props.onClick(); await settle()
+    mutate(st); app.rerender()
+    resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"result","usage":{"inputTokens":1}}') }); await settle()
+    return { props, app, e }
+  }
+  let r = await run((s) => { s.draft = 'edited meanwhile' }, true); assert.equal(r.props.inputActions.last, 'result')
+  r = await run((s) => { s.draft = 'edited meanwhile' }, false); assert.equal(r.props.inputActions.last, undefined)
+  r = await run((s) => { s.phase = 'sending' }, true); assert.match(textOf(r.app.tree), /enviado ou bloqueado/); assert.equal(r.props.inputActions.last, undefined)
+  r = await run(() => {}, true); assert.equal(r.props.inputActions.last, 'result')
+  const e = env({ confirmThrows: true }); const st = { draft: 'a', occurrences: [], phase: 'plain' }; const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props)
+  let resolve; e.fetchHandler = () => new Promise((rs) => { resolve = rs }); enhanceBtn(app.tree).props.onClick(); await settle(); st.draft = 'b'; app.rerender()
+  resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"R"}') }); await settle(); assert.equal(props.inputActions.last, 'R')
+  // hook that throws: error boundary flips to the DOM fallback
+  const f = env(); f.fallbackEditor = editorEl('dom draft'); const fprops = btnProps({ useInput: () => { throw new Error('hook unavailable') } }); const fa = f.mount('enhance-prompt', fprops)
+  assert.equal(enhanceBtn(fa.tree).props.disabled, false)
+  f.fetchHandler = () => jsonRes({ enhanced: 'from dom' }); enhanceBtn(fa.tree).props.onClick(); await settle(); assert.equal(fprops.inputActions.last, 'from dom')
+  // the boundary without onFail handler
+  const e5 = env(); const a5 = e5.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 'd', occurrences: [], phase: 'plain' }) })); a5.rerender()
+})

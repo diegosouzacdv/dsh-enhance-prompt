@@ -25,6 +25,8 @@
     "access": "public"
   },
   "scripts": {
+    "test": "node --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs",
+    "coverage": "node --test --experimental-test-coverage test/host.test.mjs test/coverage.test.mjs test/client.test.mjs",
     "prepublishOnly": "npm version patch --no-git-tag-version",
     "release": "npm publish && git add package.json && git commit -m \"chore: bump to v$(node -p \"require('./package.json').version\")\" && git push"
   },

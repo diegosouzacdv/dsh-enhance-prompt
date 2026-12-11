@@ -5,13 +5,13 @@ Transforms your brief prompt into a detailed, technically precise prompt using A
 ## How to use
 
 1. Type your prompt in the composer as usual
-2. Click the ✨ sparkle button (between the model selector and the Send button)
+2. Click the ✨ sparkle button (in the card next to the Send button)
 3. Wait for the AI to generate the enhanced version
 4. Review the enhanced prompt in the composer — edit it if needed
 5. Send it as usual
-6. The **Task Plan panel** appears above the composer: send the prompt and watch tasks flip from pending → in progress → completed live while the model works
+6. The **Task Plan panel** appears in its own row below the prompt input: watch tasks flip from pending → in progress → completed live while the model works
 
-You can also type `/enhance <your prompt>` directly in the composer.
+You can also type `/enhance <your prompt>` directly in the composer. The result appears as a chat row and does not create a Task Plan panel.
 
 ## Task Plan (live todo tracking)
 
@@ -20,10 +20,17 @@ Every enhancement also produces a structured task breakdown (`<task_list>` JSON,
 Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 
 - **Weighted progress bar** — each task carries an effort weight (1–5) estimated by the LLM; the bar advances by complexity, not by task count
+- **Time estimates** — `~Xm` per task and a `~Ym` total in the header
 - **Dependency chips** — tasks show `⇠ T1,T2` when they depend on others; blocked tasks render dimmed until their dependencies complete
-- **Smart collapse (D/Q)** — Quick mode generates 3–6 macro tasks and collapses the panel to the progress bar; Deep mode generates 5–12 granular tasks with dependencies and expands automatically
-- **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLANNED` while it still shows the generated plan
-- **Export** — `MD` and `{}` buttons download the final task log (statuses, weights, dependencies, timestamp) as Markdown or JSON for audit
+- **Auto-correction** — when a tool call (`tool/result` with `isError`) or the agent fails while a live list exists, a `Debug: ...` task is injected (max 3 per plan)
+- **Smart collapse (D/Q)** — in the bottom layout, Quick plans (3–6 macro tasks) start collapsed to the progress bar; Deep plans (5–12 granular tasks) start expanded
+- **Smart auto plan** — with the Task Plan toggle ON (the default), a substantial direct prompt gets a small plan-only background call (never for confirmations or while a plan is running; `autoPlan: off` disables it). The `⚡` counter in the panel header shows the tokens these calls used. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
+- **Merge, never replace** — enhancing again adds new tasks to the existing plan; only the model's `todo_write` or the ⌫ button removes tasks
+- **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
+- **5 panel positions** — below the input, or floating left/right × top/bottom (persisted)
+- **Subagent hierarchy** — a subagent's tasks appear as sub-tasks of the parent's active task, recursively (up to 10,000 levels / rows)
+- **Persistence** — plans survive app restarts (`<profile>/enhance-prompt-state.json`, 7-day retention) and are reconciled with the session log
+- **Export** — `MD` and `{}` buttons download the task log (statuses, weights, estimates, dependencies, timestamp) as Markdown or JSON
 
 If the model produces no valid task list (trivial question, malformed JSON), the plugin falls back gracefully to the classic enhance-only behavior — the UI never breaks.
 
@@ -36,11 +43,12 @@ The plugin sends your prompt to the configured LLM with a specialized system pro
 - Structure complex tasks with clear sections
 - Add quality criteria and acceptance conditions
 - Include edge cases and error handling when relevant
+- Preserve error messages and stack traces verbatim
 - Keep the same language as your original prompt
 
 ## Context-aware enhancement
 
-By default, the plugin includes your recent conversation history (last 10 messages) as context for the enhancement. This helps the AI understand what you've been working on and generate more relevant enhancements.
+In Deep mode the plugin includes the working directory, the session workspace and your recent conversation (last 10 messages by default, each truncated to 800 characters) as context. This helps the AI generate enhancements that reference your actual project.
 
 ## Configuration
 
@@ -48,19 +56,24 @@ Edit the plugin's config in `cordis.patch.yml`:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `detailLevel` | string | `deep` | `quick` = fast expansion without context; `deep` = full context-grounded enhancement |
-| `systemPrompt` | string | Built-in | Override the system prompt used for enhancement |
+| `detailLevel` | string | `deep` | Default for `/enhance` and auto plans; the composer's D/Q button overrides it per request |
+| `systemPrompt` | string | Built-in | Override the system prompt used for enhancement (both modes) |
 | `provider` | string | Session default | LLM provider for enhancement |
 | `model` | string | Session default | LLM model for enhancement |
 | `includeContext` | boolean | `true` | Include conversation history (deep mode only) |
 | `maxContextMessages` | number | `10` | Max recent messages as context |
+| `autoPlan` | string | `smart` | `smart` \| `always` \| `off` — background plan per direct prompt |
+| `reasoningEffort` | string | `lowest` | Reasoning effort of the plugin's calls (`default` leaves the model's own) |
+| `maxOutputTokens` | number | `4096` | Output cap of enhancements (auto plans: `autoPlanMaxOutputTokens`, 1536) |
+| `maxContextChars` | number | `4000` | Character budget of the Deep conversation context |
+| `panel` | string | `on` | `off` hides the Task Plan panel |
 
 ### Detail Levels
 
 - **Deep (D)**: Full context grounding — includes workspace path, conversation history, specific file references, structured output format, and acceptance criteria. Best for complex tasks.
 - **Quick (Q)**: Fast expansion — just clarifies and adds technical detail to the prompt without context. Best for simple tasks or when you want a quick enhancement.
 
-Toggle between modes using the **D/Q button** next to the ✨ enhance button in the composer.
+Toggle between modes using the **D/Q button** in the card next to the ✨ button. The composer always starts on Deep.
 
 ## Undo
 
@@ -68,6 +81,7 @@ Press Ctrl+Z (Cmd+Z on Mac) after enhancement to restore your original prompt.
 
 ## Limitations
 
-- Very long prompts (>2000 characters) may be truncated when passed to the command
+- Prompts over 10,000 characters are truncated before enhancement
+- Manual enhancements are limited to one every 3 seconds (global, not per session)
 - The enhancement quality depends on the configured LLM model
-- The command result appears as a row in the chat (serves as a record)
+- Changes to the Host code (`index.js`) require restarting the app

@@ -132,6 +132,8 @@ window.__ModuleLoader__.load({
           var taskPlanOn = tp[0], setTaskPlanOn = tp[1];
           var cw = React.useState(null);
           var cardWidth = cw[0], setCardWidth = cw[1];
+          // Change marker of the last applied snapshot (lets the Host skip unchanged polls).
+          var stampRef = React.useRef(null);
 
           // Follow the Task Plan toggle from the composer card.
           React.useEffect(function() {
@@ -174,8 +176,10 @@ window.__ModuleLoader__.load({
           // Poll the Host for this session's Task Plan (strict per-session).
           React.useEffect(function() {
             var stopped = false;
+            stampRef.current = null;
             function poll() {
-              fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), {
+              var since = stampRef.current ? '&since=' + encodeURIComponent(stampRef.current) : '';
+              fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || '') + since, {
                 headers: { 'Accept': 'application/json' },
               })
                 .then(function(r) { return r.text(); })
@@ -183,8 +187,18 @@ window.__ModuleLoader__.load({
                   if (stopped) return;
                   try {
                     var data = JSON.parse(t);
-                    if (data && data.planId && ((data.tasks && data.tasks.length) || (data.todos && data.todos.length))) {
+                    if (!data || data.unchanged) return;
+                    var hasContent = data.planId && (
+                      (data.rows && data.rows.length) ||
+                      (data.tasks && data.tasks.length) ||
+                      (data.todos && data.todos.length));
+                    if (hasContent) {
+                      stampRef.current = data.stamp || null;
                       setState(data);
+                    } else {
+                      // No plan, or the model cleared its list: hide the panel.
+                      stampRef.current = null;
+                      setState(null);
                     }
                   } catch (e) { /* ignore malformed */ }
                 })
@@ -204,14 +218,22 @@ window.__ModuleLoader__.load({
 
           if (!taskPlanOn) return null;
           if (!state || dismissedRev === state.rev) return null;
+          if (state.panel === 'off') return null; // host option `panel: off`
 
           var planTasks = state.tasks || [];
           var liveTodos = (state.todos && state.todos.length) ? state.todos : null;
-          var isLive = !!liveTodos;
 
-          // Merge live todos with plan metadata (weights + dependencies).
+          // The Host composes the rows (live todos + plan metadata + subagent
+          // sub-tasks with `depth`); the legacy merge below only runs against an
+          // older Host that does not send `rows`.
           var rows;
-          if (isLive) {
+          var hostRows = Array.isArray(state.rows);
+          var isLive = hostRows
+            ? (state.source === 'live' || !!liveTodos || state.rows.some(function(r) { return r.depth > 0; }))
+            : !!liveTodos;
+          if (hostRows) {
+            rows = state.rows;
+          } else if (isLive) {
             rows = liveTodos.map(function(td) {
               var ntd = norm(td.content);
               var match = null;
@@ -301,6 +323,7 @@ window.__ModuleLoader__.load({
             if (!ok) return;
             fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
               .catch(function() { /* ignore */ });
+            stampRef.current = null;
             setState(null);
           }
 
@@ -312,7 +335,9 @@ window.__ModuleLoader__.load({
               var deps = row.dependsOn && row.dependsOn.length ? ' _(after ' + row.dependsOn.join(', ') + ')_' : '';
               var est = row.estimate ? ' `~' + row.estimate + 'm`' : '';
               var auto = row.auto ? ' _[auto-debug]_' : '';
-              lines.push('- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`' + est + auto);
+              var who = row.agent ? ' _[' + row.agent + ']_' : '';
+              var indent = new Array((row.depth || 0) + 1).join('  ');
+              lines.push(indent + '- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`' + est + auto + who);
             }
             downloadFile('task-plan.md', lines.join('\n'), 'text/markdown');
           }
@@ -377,6 +402,24 @@ window.__ModuleLoader__.load({
 
           var listMaxHeight = isSide ? 'calc(min(64vh, 560px) - 46px)' : 300;
 
+          // Status lookup per (session, task id): O(1) blocked checks even with thousands of rows.
+          var statusByKey = {};
+          for (var sk = 0; sk < rows.length; sk++) {
+            statusByKey[(rows[sk].sessionId || '') + '|' + rows[sk].id] = rows[sk].status;
+          }
+          // Render a window (the DOM stays small with up to 10000 rows), centered on the active task.
+          var MAX_RENDER = 400;
+          var winStart = 0;
+          if (rows.length > MAX_RENDER) {
+            var firstActive = 0;
+            for (var fa = 0; fa < rows.length; fa++) {
+              if (rows[fa].status === 'in_progress') { firstActive = fa; break; }
+            }
+            winStart = Math.max(0, Math.min(rows.length - MAX_RENDER, firstActive - 100));
+          }
+          var visibleRows = rows.length > MAX_RENDER ? rows.slice(winStart, winStart + MAX_RENDER) : rows;
+          var hiddenCount = rows.length - visibleRows.length;
+
           var panel = h('div', { style: panelStyle },
             // Header
             h('div', {
@@ -407,6 +450,12 @@ window.__ModuleLoader__.load({
                 } })),
               h('span', { style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
+              state.usage && state.usage.calls
+                ? h('span', {
+                    title: usageTitle(state.usage),
+                    style: { fontFamily: 'monospace', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 },
+                  }, '\u26a1' + fmtTokens((state.usage.inputTokens || 0) + (state.usage.outputTokens || 0)))
+                : null,
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], 'var(--dsw-alias-brand-primary)'),
               iconBtn('clear', 'Clear all tasks and stop the agent (asks for confirmation)', clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
               iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
@@ -416,21 +465,20 @@ window.__ModuleLoader__.load({
 
             // Rows
             expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '6px 14px 10px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
-              rows.map(function(row, idx) {
+              visibleRows.map(function(row, idx) {
                 var deps = row.dependsOn || [];
                 var isAuto = !!row.auto;
+                var depth = row.depth || 0;
                 var blocked = deps.some(function(d) {
-                  for (var i = 0; i < rows.length; i++) {
-                    if (rows[i].id === d && rows[i].status !== 'completed') return true;
-                  }
-                  return false;
+                  var st = statusByKey[(row.sessionId || '') + '|' + d];
+                  return st !== undefined && st !== 'completed';
                 });
                 return h('div', {
-                  key: row.id + '-' + idx,
+                  key: row.key || (row.id + '-' + (winStart + idx)),
                   style: {
                     display: 'flex', alignItems: 'flex-start', gap: 8,
                     padding: '6px 0',
-                    marginLeft: deps.length ? 10 : 0,
+                    marginLeft: Math.min(depth, 12) * 14 + (deps.length ? 10 : 0),
                     borderLeft: deps.length ? '2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent)' : isAuto ? '2px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' : '2px solid transparent',
                     opacity: row.status === 'pending' && blocked ? 0.5 : 1,
                     transition: 'opacity 0.3s',
@@ -444,8 +492,13 @@ window.__ModuleLoader__.load({
                       color: row.status === 'completed' ? 'var(--dsw-alias-label-secondary)' : isAuto ? 'var(--dsw-alias-state-error-primary)' : row.status === 'in_progress' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-primary)',
                     },
                   },
+                    depth > 0 ? h('span', { title: 'Sub-task depth ' + depth, style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', marginRight: 4 } }, depth > 12 ? '↳' + depth : '↳') : null,
                     h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: isAuto ? 'var(--dsw-alias-state-error-primary)' : accent, marginRight: 6 } }, row.id),
                     row.content,
+                    row.agent ? h('span', {
+                      title: 'Subagent ' + row.agent,
+                      style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-brand-primary)', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
+                    }, row.agent) : null,
                     isAuto ? h('span', {
                       title: 'Auto-injected by error detection',
                       style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-state-error-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
@@ -463,7 +516,10 @@ window.__ModuleLoader__.load({
                     style: { fontFamily: 'monospace', fontSize: 10, color: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 70%, transparent)', flexShrink: 0, marginTop: 2, letterSpacing: '-1px' },
                   }, '●'.repeat(row.weight)),
                 );
-              })) : null,
+              }),
+              hiddenCount > 0 ? h('div', { style: { fontFamily: 'monospace', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', padding: '6px 0', textAlign: 'center' } },
+                '… ' + hiddenCount + ' more tasks (showing ' + (winStart + 1) + '–' + (winStart + visibleRows.length) + ' of ' + rows.length + '; export for the full list)') : null,
+            ) : null,
 
             h('style', null,
               '@keyframes enhance-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.85); } }' +
@@ -488,6 +544,40 @@ window.__ModuleLoader__.load({
           }, panel);
         }
 
+        // Compact token count: 950 -> '950', 12300 -> '12.3k'.
+        function fmtTokens(n) {
+          n = Number(n) || 0;
+          return n >= 1000 ? (Math.round(n / 100) / 10) + 'k' : String(n);
+        }
+        function usageTitle(u) {
+          /* node:coverage ignore next 2 */ // unreachable: the usage chip is only rendered when state.usage.calls is truthy
+          if (!u) return '';
+          return 'LLM calls by this plugin: ' + (u.calls || 0) + (u.autoCalls ? ' (' + u.autoCalls + ' auto plans)' : '') +
+            ' · in ' + fmtTokens(u.inputTokens) + ' · out ' + fmtTokens(u.outputTokens) +
+            (u.reasoningTokens ? ' · reasoning ' + fmtTokens(u.reasoningTokens) : '') +
+            (u.unreported ? ' · ' + u.unreported + ' call(s) without usage report' : '') +
+            '. Provider-reported; these calls are not counted by the session token meter.';
+        }
+
+        // Reads the semantic draft through the documented `useInput` hook. It lives in its
+        // own component behind an error boundary: if the hook is unavailable or throws,
+        // the button falls back to reading the editor DOM.
+        function DraftBridge(bp) {
+          var draft = bp.useInput(function(st) { return st.draft; });
+          var chips = bp.useInput(function(st) { return st.occurrences ? st.occurrences.length : 0; });
+          var phase = bp.useInput(function(st) { return st.phase; });
+          React.useEffect(function() {
+            bp.onInput(typeof draft === 'string' ? draft : '', chips || 0, phase || 'plain');
+          }, [draft, chips, phase]);
+          return null;
+        }
+        class DraftBoundary extends React.Component {
+          constructor(bp) { super(bp); this.state = { failed: false }; }
+          static getDerivedStateFromError() { return { failed: true }; }
+          componentDidCatch() { if (this.props.onFail) this.props.onFail(); }
+          render() { return this.state.failed ? null : this.props.children; }
+        }
+
         function EnhancePromptButton(props) {
           const inputActions = props.inputActions;
 
@@ -497,9 +587,15 @@ window.__ModuleLoader__.load({
           const [loading, setLoading] = React.useState(false);
           const [error, setError] = React.useState(null);
           const [hasDraft, setHasDraft] = React.useState(false);
+          // Semantic draft from the documented useInput hook (null until the bridge reports).
+          const [bridge, setBridge] = React.useState(null); // { draft, chips, phase }
+          const [bridgeFailed, setBridgeFailed] = React.useState(false);
+          const [lastUsage, setLastUsage] = React.useState(null);
           const [detailMode, setDetailMode] = React.useState('deep'); // 'quick' or 'deep'
           const [taskPlanOn, setTaskPlanOn] = React.useState(isTaskPlanEnabled());
           const abortRef = React.useRef(null);
+          // Latest semantic draft state, readable from the async handler after the request returns.
+          const bridgeRef = React.useRef(null);
 
           // Watch the editor for draft changes via MutationObserver
           React.useEffect(function() {
@@ -553,13 +649,25 @@ window.__ModuleLoader__.load({
             }
           }, [error]);
 
-          var canEnhance = hasDraft && !loading;
+          bridgeRef.current = bridge;
+          var bridged = !bridgeFailed && bridge !== null;
+          var draftPresent = bridged ? bridge.draft.trim().length > 0 : hasDraft;
+          // The editor is read-only while a message is being sent: do not rewrite it then.
+          var canEnhance = draftPresent && !loading && (!bridged || bridge.phase === 'plain');
 
           async function handleEnhance() {
             if (!canEnhance) return;
 
-            var draft = readDraftFromDOM();
+            var draft = bridged ? bridge.draft.trim() : readDraftFromDOM();
             if (!draft) return;
+            // setDraft replaces the document with plain text: reference chips (@file, sessions) become text.
+            if (bridged && bridge.chips > 0) {
+              var okChips = true;
+              try {
+                okChips = window.confirm('Seu rascunho tem ' + bridge.chips + ' refer\u00eancia(s) (@). O aprimoramento as converte em texto simples. Continuar?');
+              } catch (e) { okChips = true; }
+              if (!okChips) return;
+            }
 
             setLoading(true);
             setError(null);
@@ -597,10 +705,29 @@ window.__ModuleLoader__.load({
                 return;
               }
 
+              if (data && data.usage) setLastUsage(data.usage);
               if (response.ok && data.enhanced) {
+                // The request takes seconds: never overwrite what the user did meanwhile.
+                var latest = bridgeRef.current;
+                if (!bridgeFailed && latest) {
+                  if (latest.phase !== 'plain') {
+                    setError('O rascunho foi enviado ou bloqueado durante o aprimoramento; resultado descartado.');
+                    return;
+                  }
+                  if (latest.draft.trim() !== draft) {
+                    var okReplace = true;
+                    try {
+                      okReplace = window.confirm('Voc\u00ea editou o rascunho enquanto o aprimoramento rodava. Substituir pelo texto aprimorado?');
+                    } catch (e) { okReplace = true; }
+                    if (!okReplace) return;
+                  }
+                }
                 // Replace the draft with the enhanced text
                 if (inputActions && inputActions.setDraft) {
                   inputActions.setDraft(data.enhanced);
+                }
+                if (data.truncated) {
+                  setError('Resposta cortada pelo limite de sa\u00edda (maxOutputTokens): revise o final do prompt.');
                 }
               } else {
                 var errMsg = data.error || ('HTTP ' + response.status);
@@ -694,6 +821,16 @@ window.__ModuleLoader__.load({
               transition: 'box-shadow 0.3s, border-color 0.3s',
             },
           },
+            typeof props.useInput === 'function' && !bridgeFailed
+              ? h(DraftBoundary, { onFail: function() { setBridgeFailed(true); } },
+                  h(DraftBridge, {
+                    useInput: props.useInput,
+                    onInput: function(d, c, ph) { setBridge(function(prev) {
+                      return prev && prev.draft === d && prev.chips === c && prev.phase === ph ? prev : { draft: d, chips: c, phase: ph };
+                    }); },
+                  }))
+              : null,
+
             error ? h('div', {
               style: {
                 position: 'absolute',
@@ -747,11 +884,13 @@ window.__ModuleLoader__.load({
             h('button', {
               onClick: handleClick,
               disabled: !canEnhance && !loading,
-              title: loading
+              title: (loading
                 ? 'Cancel enhancement'
                 : detailMode === 'deep'
                   ? 'Enhance prompt (Deep: full context grounding)'
-                  : 'Enhance prompt (Quick: fast expansion)',
+                  : 'Enhance prompt (Quick: fast expansion)') +
+                (lastUsage ? ' — last call: in ' + fmtTokens(lastUsage.inputTokens) + ' / out ' + fmtTokens(lastUsage.outputTokens) + ' tokens' : '') +
+                (!loading ? ' — uses one extra model call' : ''),
               'aria-label': loading ? 'Cancel enhancement' : 'Enhance prompt',
               style: {
                 display: 'flex',
@@ -789,7 +928,7 @@ window.__ModuleLoader__.load({
                 reportTaskPlanPref(sessionId, next);
               },
               title: taskPlanOn
-                ? 'Task Plan: ON — enhancements create/update a live task list. Click to disable.'
+                ? 'Task Plan: ON — enhancements create/update a live task list; substantial prompts may also get a small background plan (extra tokens). Click to disable.'
                 : 'Task Plan: OFF — enhancements only rewrite the prompt. Click to enable.',
               'aria-label': 'Toggle Task Plan',
               style: {

@@ -2,7 +2,7 @@
 
 > Referência técnica de como o plugin funciona por dentro: arquitetura, fluxos de dados, modelo de estado, APIs do Cordis/DSH utilizadas, decisões de projeto e armadilhas encontradas.
 >
-> Versão documentada: **1.6.2** · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
+> Versão documentada: **1.6.2** · verificada contra o código do **DeepSeek Harness 44.7.0** instalado (`app.asar`) e contra a documentação oficial · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
 
 ---
 
@@ -13,7 +13,7 @@ O plugin tem duas metades, conforme a arquitetura de bundles do DeepSeek Harness
 | Metade | Arquivo | Onde roda | Responsabilidade |
 |---|---|---|---|
 | **Host** | `index.js` | Processo Node do DSH | Comando `/enhance`, rotas web, chamada LLM em stream, listeners de eventos de sessão, estado e persistência |
-| **Client** | `client.js` | Browser (Web GUI) | Card neon no composer, painel Task Plan, polling de estado, exportação |
+| **Client** | `client.js` | Browser (Web GUI) | Card no composer (cores do tema), painel Task Plan, polling de estado, exportação |
 
 A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.client`) e o registro no profile via `cordis.patch.yml`.
 
@@ -26,9 +26,11 @@ A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.c
          │ HTTP (mesma origem da Web GUI)
 ┌────────┼────────────────────────── Host ─────────────────────────────┐
 │  webServer route ──> enhanceText() ──> ctx.llm.stream() ──> LLM      │
-│  ctx.on('session/event') ──> tool/call · todo/write · user/message   │
+│  ctx.on('session/event') ──> todo/write · tool/result · user/message │
 │  ctx.on('agent/error')   ──> auto Debug task                         │
-│  todoState / taskPlanPrefs (Maps) ──> enhance-prompt-state.json      │
+│  ctx.on('subagent/start')──> árvore de sub-tasks                     │
+│  ctx.systemPrompt.context ─> instruções do plano (auto-plano)        │
+│  todoState / taskPlanPrefs / subagentLinks ──> enhance-prompt-state  │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -39,14 +41,27 @@ A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.c
 1. **Client** lê o rascunho do editor Lexical via DOM (`MutationObserver` mantém o estado `hasDraft`; a leitura usa `textContent` do `[data-lexical-editor]`).
 2. `POST /plugin/enhance-prompt` com `{ text, sessionId, detailLevel, taskPlan }`.
 3. **Host** (`enhanceText()`):
-   - Sanitiza (trim + corte em 10.000 chars) e aplica rate limit de 3 s (ignorado no auto-plan interno);
+   - Sanitiza (trim + corte em 10.000 chars) e aplica rate limit de 3 s contado a partir do **último sucesso** (ignorado no auto-plano) e permite **um aprimoramento manual por sessão por vez**;
    - Resolve provider/modelo da seleção atual do agente (`agent.model.current()`), com override por config;
-   - Em modo **Deep**, monta contexto: workspace (`workingDirectory.get(session)` + `session.header.cwd`) e conversa (últimas N mensagens `user/message`/`assistant/message` do log da sessão);
-   - Envia `messages` (system prompt + sufixo `<task_list>` quando `taskPlan !== false` + contexto + user) para `ctx.llm.stream()`;
-   - Consome chunks discriminando por `chunk.type` (`text-delta`, `finish`, com `chunk.failure` em erro) com timeout de 120 s;
+   - Em modo **Deep**, monta contexto: workspace (`workingDirectory.get(session)` + `session.header.cwd`) e conversa (últimas N mensagens de `session.deriveMessages()`, cada uma truncada em 800 chars; fallback `session.snapshotEvents()`; mensagens de usuário com `source.kind` diferente de `'user'`, como contexto injetado e lembretes, são ignoradas). A resposta traz `context: { workspace, messages }` para mostrar o que foi realmente usado. Se nenhuma das duas APIs existir, loga um aviso (uma vez) em vez de falhar em silêncio;
+   - Monta **um único `system`** (campo documentado para chamadas avulsas de `GenerateOptions`: prompt + sufixo `<task_list>` quando `taskPlan !== false` + bloco de contexto) e uma única mensagem `user`; abre o stream com `ctx.llm.prepareCall` (ver 2.1) ou, se falhar, `ctx.llm.stream()`;
+   - Consome chunks discriminando por `chunk.type` (`text-delta`, `usage`, `finish`). No DSH 44 o `finish` é `{ reason: { kind: 'stop' | 'max-tokens' | 'aborted' | 'error', failure? } }`: a falha vem em `reason.failure` (o plugin também aceita `chunk.failure` de builds antigos) e `max-tokens` marca `truncated`. O `usage` (`TokenUsage`) é somado em contadores por sessão; sem ele a chamada conta como `unreported`, nunca estimada. Timeout de 120 s e cancelamento do chamador combinados com `AbortSignal.any`;
    - `parseTaskList()` extrai/remove o bloco `<task_list>` (JSON) — **fallback gracioso**: sem bloco ou JSON inválido → só texto aprimorado, sem tasks;
    - Com tasks válidas, anexa a seção `## Task Management` ao prompt (instrui o modelo a manter a lista exata via `todo_write`, lista inteira a cada chamada, no máximo 1 `in_progress`).
 4. Resposta `{ enhanced, tasks[], mode, taskPlan, rev }` → client substitui o rascunho via `inputActions.setDraft()`.
+
+**Escopo do modo**: o client sempre envia o próprio `detailLevel` (botão D/Q, começa em `deep`, sem persistência). O `config.detailLevel` só vale para o comando `/enhance` e para o auto-plano. `config.systemPrompt`, se definido, substitui o prompt dos dois modos (o sufixo `<task_list>` continua sendo anexado).
+
+**Comando `/enhance`**: chama `enhanceText()` sem `taskPlanEnabled`, então o sufixo `<task_list>` e a seção `## Task Management` entram no texto, mas **nenhum estado de plano é gravado** e o painel não é atualizado. O resultado volta como linha no chat.
+
+### 2.1 Controles de custo e cancelamento
+
+- **`llm.prepareCall(config, signal, configure)`**: o `configure(controls, modelInfo)` recebe os metadados do modelo. O plugin escolhe o **menor** `reasoningEffort` de `modelInfo.reasoning.efforts` (ordenados do menor para o maior; `reasoningEffort: lowest`, `default` ou um id), limita `maxTokens` a `min(teto configurado, defaultMaxTokens do modelo)` e aplica `temperature` se configurada. Sem `configure`, o DSH usa `reasoning.defaultEffort` e `defaultMaxTokens` do modelo (no seu profile, até 128.000), por isso a chamada antiga não tinha teto. Modelo sem `reasoning` não recebe esforço (pedir um lançaria `UNSUPPORTED_REASONING_EFFORT`). Se `prepareCall` não existir ou rejeitar os controles, cai para `llm.stream()` simples. O `prepared.stream` exige `{ ...prepared.config, messages, system, signal }` (o DSH compara provider, model, effort, temperature, maxTokens e stop).
+- **Cancelamento**: o POST liga `res.on('close')` a um `AbortController` (só aborta se a resposta ainda não terminou); o sinal final é `AbortSignal.any([chamador, AbortSignal.timeout(120 s)])`. Antes, `signal || timeoutController.signal` descartava o timeout quando o `/enhance` passava um signal, e o host seguia gastando tokens depois do cancelamento do browser.
+- **Contexto Deep com orçamento**: `maxContextMessages` mensagens, mas dentro de `maxContextChars` (padrão 4.000): usuário até 600 chars, assistente 300 (600 na última), descartando as mais antigas.
+- **Chamada só de plano** (auto-plano): `PLAN_ONLY_SYSTEM_PROMPT` + sufixo com "output EXACTLY this block"; nenhum prompt reescrito é gerado.
+- `purpose` (`LlmRequestPurposeMap`) **não** é usado: o `dsh-llm` não o trata em runtime e a declaração é só de tipos.
+- O adapter `llm-pi-ai` junta `options.system` com as mensagens `system` iniciais (`context.ts`), então duas mensagens `system` (como o plugin enviava antes) também funcionavam; o campo `system` é só o caminho documentado.
 
 ### System prompts
 
@@ -63,53 +78,91 @@ A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.c
 ```js
 todoState: Map<sessionId, {
   planId,        // criação do plano
-  rev,           // última atualização (chave do dismiss no client)
+  rev,           // renovado só no enhance manual (POST); chave do dismiss no client. Fold de todos e auto-plano preservam o rev anterior
   mode,          // 'quick' | 'deep'
   tasks,         // plano gerado: { id, content, weight, estimate, dependsOn, status }
-  todos,         // status ao vivo vindos do modelo: { id, content, status, auto? }
+  todos,         // lista commitada pelo modelo: { id, content, status, planTaskId?, auto? }
+                 //   null = nunca escrita · [] = o modelo limpou a lista
   source,        // 'plan' | 'live'
+  instructed,    // true quando as instruções já foram embutidas no prompt (enhance manual)
   updatedAt
 }>
 taskPlanPrefs: Map<sessionId, boolean>   // toggle reportado pelo client (PATCH)
+subagentLinks: Map<childSid, { parentSid, anchor, name, provider, createdAt }>
 ```
 
 ### 3.2 Merge (nunca substituir)
 
 Ao gerar um novo plano com estado existente:
 
-- `mergeTaskLists(existing, incoming)` — anexa só tasks novas (dedup por conteúdo normalizado); ids conflitantes são renomeados; teto de 40.
-- `mergeLiveTodos(todos, incoming)` — se há todos ao vivo, anexa as novas como `pending` (dedup exato + por contenção); teto de 60.
+- `mergeTaskLists(existing, incoming)` — anexa só tasks novas (dedup por conteúdo normalizado). Ids conflitantes são renomeados **e o `dependsOn` das tasks novas é remapeado** para os ids finais; uma task duplicada de uma existente vira referência a ela. Teto de **10.000** (`MAX_TASKS`, mantém as mais recentes; dependências para tasks podadas são removidas).
+- `mergeLiveTodos(todos, incoming, planTasks)` — se há todos ao vivo, anexa as novas como `pending` (dedup exato + contenção, esta só para textos com 8+ chars) já ligadas ao plano (`planTaskId`); teto de 10.000.
+- `parseTaskList()` aceita no máximo 30 tasks por geração, `content` ≤ 300 chars, `weight` 1–5 (default 1), `estimate` 1–480 (ou `null`), até 5 `dependsOn`. **Deduplica por conteúdo** (o `todo_write` rejeita conteúdo duplicado) e só mantém dependências para tasks **anteriores** e existentes (sem ciclos nem ids soltos).
 - Remoção só acontece por: `todo_write` do próprio modelo (lista inteira autoritativa) ou `DELETE` (⌫ com confirmação).
 
 ### 3.3 Live tracking
 
-Listener único em `ctx.on('session/event', (session, event) => …)` com três ramos:
+Listener único em `ctx.on('session/event', (session, event) => …)`. Formatos verificados no DSH 44.7.0 (`dsh-session/src/types.ts`):
 
-| Evento | Ação |
-|---|---|
-| `tool/call` com `data.name === 'todo_write'` | Parseia `data.arguments.todos` e espelha status **na hora** (pré-commit → UI ágil) |
-| `todo/write` | Snapshot commitado **autoritativo** (`{ todos: TodoItem[] }`) — substitui o estado ao vivo |
-| `tool/call` com falha (`isError` / `status:'error'` / `result.error`) | **Auto-correção**: injeta task `Debug: fix failing <tool> call` |
-| `user/message` | Se `taskPlanPrefs[sid] === true` → **auto-plano** em background (cooldown 5 s/sessão, fire-and-forget, nunca propaga erro) |
+| Evento | Payload (`event.data`) | Ação |
+|---|---|---|
+| `user/message` | `UserMessage` com `source: { kind }` obrigatório | Prompt direto = `source.kind === 'user'`. Se o toggle está ligado, o texto tem ≥ 8 chars e o prompt é direto → **auto-plano** (cooldown 5 s/sessão, fire-and-forget). Contexto injetado, lembretes, continuações de goal e mensagens entre agentes também são `user/message`, mas com outro `kind`, e **não** disparam plano |
+| `tool/call` | `{ turn, step, callId, name, arguments: string }` | **Log-only e gravado ANTES da execução.** Serve só para lembrar `callId → name`. Nunca espelha o `todo_write`: a validação ainda não rodou e uma lista rejeitada apareceria como se tivesse sido gravada |
+| `tool/result` | `{ message: { toolCallId, isError? }, error?: { name, code } }` | **Auto-correção**: se `isError` (ou `error`), injeta `Debug: fix failing <tool> call`. Ignora cancelamentos e negações de política (`ABORT`, `DENIED`, `REJECTED`, `CANCEL`, `BLOCKED` no `code`/`name`) e falhas do próprio `todo_write` (o modelo já vê o erro) |
+| `todo/write` | `{ todos: TodoItem[] }` | Snapshot commitado e **autoritativo** (last-write-wins). Único caminho que altera a lista ao vivo |
 
-Listener separado `ctx.on('agent/error', payload)` → injeta `Debug: investigate agent error (turn N)`.
+Listeners separados: `ctx.on('agent/error', { agent, turn, step, error })` → `Debug: investigate agent error (turn N)` (ignora `AbortError`) e `ctx.on('subagent/start', info)` (ver 3.6).
 
-Regras da auto-correção: máx. **3** tasks `auto` por plano, dedup por conteúdo, só injeta se já existe plano com todos ao vivo.
+**Lista vazia**: `todo_write({ todos: [] })` é o jeito documentado de o modelo encerrar o rastreio (o lembrete oficial sugere isso). O host guarda `todos: []`, descarta também as tasks planejadas e o painel se esconde. Antes, o painel voltava a mostrar o plano antigo todo pendente.
+
+**Auto-plano** (`autoPlan: smart` por padrão): `autoPlanSkipReason` ignora prompt com menos de `autoPlanMinChars` (40), confirmação (até 8 palavras começando por sim/não/ok/continue/obrigado…; uma frase longa que só começa com "ok" é instrução), linha de comando `/…`, sessão com chamada em andamento, teto `autoPlanMaxPerHour` (30) e plano já ativo (algum todo não concluído; itens `Debug:` automáticos não contam) ou pendente (plano sem lista ao vivo; deixa de bloquear após 30 min). `always` só mantém o filtro de comando, de chamada em andamento e do teto; `off` desliga. A chamada é `enhanceText(text, agent, undefined, autoPlanDetailLevel, true, { kind: 'auto', planOnly: true, maxTokens: autoPlanMaxOutputTokens, provider, model })`: usa o prompt só de plano, contexto Quick por padrão (`autoPlanDetailLevel`), rota opcional mais barata (`autoPlanProvider`/`autoPlanModel`) e faz o mesmo merge do POST. Como o prompt já foi enviado, as instruções chegam ao modelo por um **contexto dinâmico** registrado em `ctx.systemPrompt.context({ name: 'enhance-prompt:task-plan', order: 9000, interpolate: false, text })`. O DSH grava esse contexto como snapshot de usuário durável e só o repete quando o texto muda (cache-safe). O `text(assembleCtx)` devolve a seção `## Task Management` com as **`dueTasks`** da sessão, ou seja, as tasks que um auto-plano acrescentou e o modelo ainda não confirmou com um `todo_write` (o toggle precisa estar ligado); o próximo `todo/write` limpa `dueTasks` e o contexto volta a ser vazio. Um enhance manual não gera `dueTasks` (as instruções já vão no prompt). Isso cobre também planos acrescentados a uma lista ao vivo já concluída, que antes ficavam invisíveis ao modelo. O id da sessão vem de `assembleCtx.agent.session.id` (no DSH 44.7.0 o `AssembleContext` expõe `agent`, não `session`; o código aceita os dois).
+
+**Preferência do toggle**: o client envia `PATCH` ao montar o painel e a cada clique; o default no client é ON (`localStorage` ausente = ligado), então na prática toda sessão com painel montado começa com auto-plano ativo.
+
+Regras da auto-correção: máx. **3** tasks `auto` por plano, dedup por conteúdo, só injeta se já existe lista de todos ao vivo. O flag `auto` sobrevive enquanto o modelo mantiver a task com o mesmo texto; se ele reescrever a lista sem ela, a task some (o client também reconhece `Debug:` pelo prefixo).
+
+### 3.3.1 Ligação plano ↔ todo (matching)
+
+`TodoItem` não tem id (`{ content, status }`), então o vínculo com o plano (peso, estimativa, dependências) é por conteúdo. A cada `todo/write`, `linkTodosToPlan` resolve em duas passadas e **grava** o resultado em `todo.planTaskId`:
+
+1. **Herdado ou exato**: mesmo conteúdo do snapshot anterior (mantém o vínculo) ou conteúdo normalizado igual a uma task do plano;
+2. **Fuzzy, um-para-um**: similaridade (1 = igual; 0,75–1 = um contém o outro, com 8+ chars; senão Jaccard de palavras) ≥ 0,5, com pequeno bônus de posição. Cada task do plano é usada uma única vez. Acima de 250.000 comparações só vale a passada 1.
+
+Como o vínculo é persistido, o modelo pode reescrever ou reordenar a task depois sem perder peso nem dependências. O texto de `## Task Management` pede ao modelo para copiar cada task exatamente como listada.
 
 ### 3.4 Persistência
 
 - Arquivo: `<DSH_PROFILE_DIR>/enhance-prompt-state.json` (fallback `~/.dsh/profiles/<DSH_PROFILE|desktop>/`).
-- Escrita **atômica** (`.tmp` + `rename`) com **debounce de 500 ms**; `writeStateNow()` no unload do plugin.
-- Carga no `apply()`: valida `version === 1`, descarta entradas com `updatedAt` > 7 dias, reidrata os Maps.
-- Toda mutação chama `saveState()`: fold de todos, auto-debug, POST, auto-plan, DELETE, PATCH.
+- Escrita **atômica** (`<arquivo>.<pid>.tmp` + `rename`, nome único por processo). `writeStateNow()` cria o diretório do profile (`mkdirSync` recursivo) e é chamado **na hora** por `saveStateNow()` após `foldTodosInto` (`todo/write` confirmado) e `storePlan`, e no unload do plugin; as demais mutações usam `saveState()` com **debounce de 500 ms**.
+- **Trava entre processos** (`acquireStateLock`/`releaseStateLock`): leitura + merge + gravação ficam sob `<arquivo>.lock`, criado com `openSync(..., 'wx')` (atômico). Até `LOCK_TRIES = 20` tentativas com `LOCK_WAIT_MS = 10` (`Atomics.wait`, síncrono); uma trava com mais de `LOCK_STALE_MS = 5000` é de um processo morto e é assumida; esgotadas as tentativas (ou erro de permissão) grava **sem trava**, pois um merge tardio é melhor que perder o save. A trava é sempre liberada num `finally`.
+- **Várias instâncias no mesmo profile** (`mergeWithDisk`): cada gravação relê o arquivo e une as entradas — uma entrada só do disco é mantida, em conflito vence o carimbo mais novo (`updatedAt`/`createdAt`), entradas fora da retenção caem, e ids que esta instância apagou de propósito (`forget()`: DELETE, poda, expulsão de uso; máx. 5000) não voltam do disco. Preferências do toggle só do disco também são mantidas.
+- Carga no `apply()`: valida `version === 1`, descarta entradas com `updatedAt` > 7 dias, reidrata os Maps (`todoState`, `taskPlanPrefs` e `subagentLinks`; o cooldown do auto-plano não é persistido). Arquivos antigos sem `subagentLinks` continuam válidos (mesma `version: 1`). A retenção só é aplicada na carga; em memória o limite é de 200 sessões-raiz (`pruneTodoState`; filhos de subagentes não contam e saem junto com a raiz).
+- Mutações: fold de todos e `storePlan` (POST e auto-plan) gravam na hora; auto-debug, `subagent/start`, DELETE, PATCH e uso chamam `saveState()` (debounce).
 
 ### 3.5 Client → painel
 
 - `TaskPanel` faz `GET /plugin/enhance-prompt?session=<id>` a cada **1,5 s** (resiliente: `response.text()` → `JSON.parse` em try/catch).
 - `sessionId` vem do hook **`inject: sessionId => props`** do registro no slot (padrão dos docks nativos do DSH), com fallback por URL.
-- Merge de exibição: todos ao vivo enriquecidos com `weight`/`estimate`/`dependsOn` do plano por match de conteúdo normalizado (exato ou contenção).
+- O **host** compõe as linhas (`rows`: todos ao vivo + metadados do plano via `planTaskId` + sub-tasks de subagentes com `depth`, `sessionId` e `agent`). O merge no client só roda contra um host antigo que não envia `rows`.
+- O client envia `since=<stamp>` e o host responde `{ unchanged: true }` quando nada mudou na árvore (sem recompor nem reenviar milhares de linhas a cada 1,5 s).
+- Renderiza uma **janela de 400 linhas** centrada na primeira task em andamento ("… N more tasks" no fim), indentação de 14 px por nível limitada a 12 e `↳N` além disso. Progresso e exportação usam todas as linhas.
 - Progresso **ponderado**: `doneWeight / totalWeight`; estimativa total `Σ estimate`.
-- `dismissedRev` esconde o painel até um novo `rev`; `⌫` confirma (`window.confirm`) → `DELETE` → host apaga estado e tenta `agent.stop()/interrupt()` (best-effort).
+- Se a resposta não tem plano **ou o modelo limpou a lista** (`rows` vazio), o painel se esconde; antes, um plano apagado por outro meio ficava na tela até o `⌫` ou um reload.
+- `dismissedRev` (estado do componente, não persistido) esconde o painel até um novo `rev`, ou seja, até o próximo enhance manual; auto-plano e `todo_write` não reexibem o painel. `⌫` confirma (`window.confirm`) → `DELETE` → host apaga a árvore de estados e cancela o agente e os subagentes (`agent.cancel({ kind: 'user' })` e `ctx.subagents.interrupt`).
+
+### 3.6 Hierarquia de subagentes
+
+Cada subagente local tem **sessão própria**, e a lista do `todo_write` pertence a uma única sessão de agente (`tool-todo`: "single owner"). O plugin liga as listas numa árvore:
+
+- `ctx.on('subagent/start', info)` com `info = { runId, provider, parentSessionId, id, local }` (DSH 44.7.0). Registra `subagentLinks[id] = { parentSid, anchor, name, provider, createdAt }`. O evento dispara **a cada residência** (também ao retomar), então um vínculo existente nunca é sobrescrito.
+- `anchor` = conteúdo normalizado da task **em andamento** do pai nesse momento (senão a primeira pendente, senão a primeira). Na composição, as tasks do filho aparecem logo abaixo da task âncora do pai, como sub-tasks. Se a âncora sumiu (o pai reescreveu a lista), usa a task `in_progress` atual e, por último, a primeira.
+- Recursivo: filho de filho vira sub-sub-task, sem limite prático de profundidade (`MAX_DEPTH = 10000`, no total `MAX_TASKS = 10000` linhas). `composeRows` é **iterativo** (pilha explícita, conjunto de visitados contra ciclos), testado com 1.500 níveis. O nome vem de `ctx.subagents.namesOf(agent).self` (opcional).
+- Poda: só sessões-raiz contam para o limite de 200; os filhos vivem e morrem com a raiz, então uma cadeia nunca é cortada no meio.
+- `DELETE` apaga a árvore inteira e para o trabalho: `ctx.subagents.interrupt(child, { kind: 'user' })` em cada descendente (ou `agent.cancel` como fallback) e `agent.cancel({ kind: 'user' })` na raiz.
+
+### 3.7 Reconciliação com o log da sessão
+
+O log da sessão é a fonte da verdade (event-sourced; o `todo/write` é reconstruído no replay). Na primeira `GET` de cada sessão por processo, se há agente vivo, o host varre `session.snapshotEvents()` de trás para frente, acha o último `todo/write` e, se a lista difere do estado em memória, faz o fold dele. Isso cobre sessões reabertas, JSON perdido ou desatualizado, e eventos ocorridos com o plugin desligado. Se a API não existir ou a varredura falhar, nada muda.
 
 ---
 
@@ -119,11 +172,13 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 
 | Método | Entrada | Saída | Notas |
 |---|---|---|---|
-| `POST` | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev }` | 415 (content-type), 413 (>100 KB), 400 (JSON/texto inválido), 409 (sem sessão), 429-equivalente (rate limit em texto) |
-| `GET` | `?session=<id>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null }` (sem fallback global) |
-| `PATCH` | `{ sessionId, taskPlan }` | `{ ok }` | Alimenta o auto-plan |
-| `DELETE` | `?session=<id>` | `{ cleared }` | Apaga plano + best-effort stop do agente |
+| `POST` | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` | 415 (content-type), 413 (>100 KB), 400 (JSON inválido/texto vazio), 409 (sem sessão), **500** para qualquer falha de `enhanceText` (inclui rate limit, timeout e modelo ausente, com a mensagem em `error`; não existe 429). Sem `sessionId` válido, cai no último agente de `agents.list()` |
+| `GET` | `?session=<id>&since=<stamp>?` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true }`. Na primeira chamada de cada sessão reconcilia com o log. `Cache-Control: no-store` |
+| `PATCH` | `{ sessionId, taskPlan }` | `{ ok }` | Alimenta o auto-plano. 400 em JSON inválido; sem validação de content-type nem de tamanho |
+| `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes e cancela agente + subagentes (best-effort) |
 | `OPTIONS` | — | 204 | Preflight CORS |
+
+**Segurança da rota**: o handler recebe o `peer` (`PeerScope`) como terceiro parâmetro. O `Principal` base só tem `{ kind: 'owner' }` e é extensível por outros plugins, então qualquer `principal.kind` diferente de `owner` recebe **403** (falha fechada). A rota não declara `auth`, logo vale o padrão `required` do `dsh-host-webserver`; por ser de mesma origem, o plugin **não envia headers CORS** (o `*` anterior era desnecessário). Uma sessão roda um aprimoramento manual por vez (erro `An enhancement is already running for this session`).
 
 **Ponto crítico**: handlers HTTP rodam **fora do contexto Cordis ativo** — todos os serviços (`llm`, `agents`, `commands`, `webServer`, `workingDirectory`) são **capturados como variáveis locais no `apply()`** e usados por referência.
 
@@ -140,9 +195,13 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 
 Registro padrão: `ctx.slots.inject(slot, () => ctx.slots.register({ name, id, order, label, inject }, Component))`.
 
+### Rascunho do composer
+
+O client lê o rascunho pelo hook documentado `useInput` (props padrão do slot `session`), num componente separado (`DraftBridge`) atrás de um error boundary (`DraftBoundary`): se o hook faltar ou lançar, o botão volta a ler o DOM do Lexical (o erro #311 do passado veio de chamar o hook no componente principal). Seletores devolvem primitivos (`draft`, `occurrences.length`, `phase`), sem risco de re-render infinito. `InputState.draft` é a projeção de texto do editor com os chips expandidos (melhor que `textContent`), `occurrences` conta os chips de referência e `phase !== 'plain'` significa editor somente leitura (o ✨ fica desabilitado). `inputActions.setDraft(text)` **remove os chips** por contrato; por isso, com referências no rascunho, o client pede confirmação antes de aprimorar. O painel mostra `⚡` com os tokens gastos pelas chamadas do plugin e se esconde com `panel: off`.
+
 ### Largura do painel
 
-Medida **ao vivo** do card do input: `document.querySelector('[data-composer-dock]').parentElement` → `getBoundingClientRect().width` × **0.9** (5% de recuo por lado), com `ResizeObserver` + `resize`. Layouts laterais (`fixed`, 310 px) usam `ReactDOM.createPortal(document.body)` quando disponível (overlays fixed dentro do composer docked podem ser contidos por ancestrais).
+Medida **ao vivo** do card do input: `document.querySelector('[data-composer-dock]').parentElement` → `getBoundingClientRect().width` × **0.9** (5% de recuo por lado), com `ResizeObserver` + `resize`. Layouts laterais (`fixed`, 310 px, `maxHeight` `min(64vh, 560px)`, offset de 14 px, `top: 56` nos superiores) usam `ReactDOM.createPortal(document.body)` quando disponível (overlays fixed dentro do composer docked podem ser contidos por ancestrais).
 
 ### Tema
 
@@ -165,7 +224,7 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 
 | Chave | Valor |
 |---|---|
-| `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle) |
+| `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle; ausente = ligado) |
 | `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom` |
 
 ---
@@ -179,7 +238,17 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | `ctx.commands.register(...)` | Comando `/enhance` |
 | `ctx.webServer.register({ kind: 'exact', path, handler })` | Rotas do plugin; retorna disposer |
 | `ctx.on('session/event', (session, event) => …)` | Feed pós-commit de eventos da sessão |
-| `ctx.on('agent/error', (payload) => …)` | Erros de step/turn |
+| `ctx.on('agent/error', { agent, turn, step, error })` | Erros de step/turn |
+| `ctx.on('subagent/start', { runId, provider, parentSessionId, id, local })` | Liga a sessão do filho à do pai (3.6) |
+| `ctx.systemPrompt.context({ name, order, text, interpolate })` | Contexto dinâmico durável (instruções do auto-plano); `text(assembleCtx)` recebe `assembleCtx.agent` |
+| `agent.cancel({ kind: 'user' })` / `ctx.subagents.interrupt(id, { kind: 'user' })` | Parar o trabalho (⌫); `Agent` não tem `stop()` nem `interrupt()` |
+| `session.deriveMessages()` / `session.snapshotEvents()` | Histórico para o contexto Deep e reconciliação; `session.events`, `session.log` e `readEvents()` não existem |
+| `ctx.subagents.namesOf(agent)` | Nome do subagente (opcional) |
+| `ctx.llm.prepareCall(config, signal, configure)` | Metadados do modelo (`reasoning.efforts`, `defaultMaxTokens`) e controles da chamada; `prepared.stream` |
+| `GenerateOptions.system` / `maxTokens` / `reasoningEffort` / `temperature` | Prompt de sistema avulso e controles de custo |
+| chunk `{ type: 'usage', usage }` | `TokenUsage` (`inputTokens`, `outputTokens`, `reasoningTokens`, `cacheReadTokens`) |
+| `PeerScope.principal` (3º parâmetro do handler) | Autorização por tipo de principal |
+| `useInput(selector)` (props do slot) | Rascunho semântico, `occurrences`, `phase` |
 | `ctx.agents.get(sessionId)` / `.list()` | Resolução do agente/modelo |
 | `ctx.workingDirectory.get(session)` | Diretório efetivo da sessão |
 | `window.__ModuleLoader__.load({ id, factory })` | Registro do Client (id = nome do pacote npm) |
@@ -200,11 +269,35 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | 6 | Handlers web fora do contexto Cordis (`cannot get required service "agents" in inactive context`) | Serviços capturados no `apply()` |
 | 7 | Factory id divergente do nome do pacote → `duplicate factory registration` | `id` do `__ModuleLoader__.load` = nome exato do npm |
 | 8 | **Cache ESM do Host**: toggle/reinstall/HMR não recarregam `index.js` de pacote linkado | Mudanças de Host exigem **restart do app**; client só precisa de F5 |
-| 9 | Plugin no OneDrive → link do profile quebrou após kill (`cannot resolve profile bundle`) | Fonte movida para disco local (`C:\Users\diego\dsh-plugins\enhance-prompt`) |
+| 9 | Plugin dentro do OneDrive → link do profile quebrou após kill (`cannot resolve profile bundle`) | Manter o código-fonte em disco local, fora de pastas sincronizadas |
 | 10 | Fallback "sessão mais recente" no GET vazava planos entre sessões | GET **estrito** por `sessionId` exato (hook `inject` do slot) |
 | 11 | Enhance substituía o plano em andamento | `mergeTaskLists`/`mergeLiveTodos` — soma com dedup; remoção só pelo modelo ou ⌫ |
 | 12 | Painel espremido ao lado das stats no dock | `flex-wrap` no `[data-composer-dock]` + wrapper `order: 99` com largura medida |
-| 13 | `todo_write` exige lista inteira e conteúdo não-duplicado | Seção `## Task Management` explicita o contrato no prompt aprimorado |
+| 13 | `todo_write` exige lista inteira e conteúdo não-duplicado | Seção `## Task Management` explicita o contrato no prompt aprimorado; `parseTaskList` deduplica |
+| 14 | `tool/call` é log-only e gravado **antes** da execução; espelhar o `todo_write` ali mostrava listas rejeitadas pela validação | Só o `todo/write` commitado altera a lista |
+| 15 | A falha de uma tool não está em `tool/call` e sim em `tool/result` (`message.isError`, `error.code`); a auto-correção nunca disparava | Listener em `tool/result`, com `callId → name` vindo do `tool/call` e filtro de aborts/negações |
+| 16 | `todo_write({ todos: [] })` (limpar a lista) fazia o painel exibir o plano antigo todo pendente | `todos: []` é estado próprio; o painel se esconde |
+| 17 | `agent.stop()`/`agent.interrupt()` não existem: o ⌫ nunca parava o agente | `agent.cancel({ kind: 'user' })` e `ctx.subagents.interrupt` |
+| 18 | `session.events`/`session.log`/`readEvents()` não existem: o contexto de conversa do modo Deep ficava vazio sem aviso | `session.deriveMessages()` (fallback `snapshotEvents()`), com aviso e `context` na resposta |
+| 19 | `user/message` também é emitido para contexto injetado, lembretes e mensagens entre agentes | Filtro `source.kind === 'user'` no auto-plano e no contexto |
+| 20 | Cada subagente tem lista própria (single owner) e `subagent/start` repete a cada residência | `subagentLinks` por filho, sem sobrescrever; composição em árvore |
+| 21 | Doc mais nova descreve `AssembleContext.session`; o DSH 44.7.0 expõe `agent` | O contexto dinâmico aceita `agent.session.id` e `session.id` |
+| 22 | Ids de plano colidindo (T1, T2…) numa segunda geração quebravam os chips de dependência | `mergeTaskLists` remapeia `dependsOn` |
+| 23 | Auto-plano ligado por padrão disparava uma chamada Deep completa por mensagem (≈4,6k tokens), inclusive em "sim, pode fazer", sem teto, com raciocínio padrão e sobreposta | `autoPlan: smart`, chamada só de plano, uma por vez, teto por hora, `maxTokens` e menor esforço |
+| 24 | O `token-meter` só soma `assistant/message`; chamadas diretas a `ctx.llm.stream` não aparecem | Contadores próprios a partir do chunk `usage` (`⚡`) |
+| 25 | Cancelar no browser não cancelava a chamada ao LLM no host | `res.on('close')` → `AbortController` |
+| 26 | `signal \|\| timeoutController.signal` desligava o timeout de 120 s quando o `/enhance` passava um signal | `AbortSignal.any([signal, AbortSignal.timeout()])` |
+| 27 | Rate limit gravado antes do sucesso bloqueava o retry de uma chamada que falhou | Marca o horário só no sucesso |
+| 28 | `inputActions.setDraft` remove chips de referência; o `textContent` do DOM não é o rascunho semântico | `useInput` + confirmação quando há chips |
+| 29 | Rota sem checagem de principal e com `Access-Control-Allow-Origin: *` | 403 para quem não é `owner`; sem CORS |
+| 30 | O erro do LLM vem em `chunk.reason.failure` (DSH 44), não em `chunk.failure`: falhas reais (chave inválida, limite de contexto) viravam "resposta vazia" | Lê `reason.failure` (e `chunk.failure` legado); `aborted` só é erro quando não fomos nós |
+| 31 | Com o teto de saída, a resposta pode terminar no meio do `<task_list>` e a metade do JSON ia para o rascunho | `parseTaskList` remove todos os blocos e qualquer bloco pendurado; `truncated` avisa o usuário |
+| 32 | `⌫` e o próximo poll: `reconcileFromLog` ressuscitava a lista limpa a partir do log | `DELETE` marca a sessão como já reconciliada |
+| 33 | Plano acrescentado depois que o anterior terminou ficava invisível ao modelo (`source === 'live'` calava o contexto) | `dueTasks` por sessão, limpas pelo próximo `todo/write` |
+| 34 | O resultado do ✨ sobrescrevia o que o usuário digitou durante a espera | O client compara o rascunho atual com o enviado, confirma e descarta se a fase não é `plain` |
+| 35 | Instruções que começam com "ok"/"pode"/"vai" eram tratadas como confirmação; um item `Debug:` pendente travava o auto-plano | Confirmação = até 8 palavras; Debug automático não conta |
+| 37 | Kill forçado dentro da janela de 500 ms perdia o último `todo/write`; perfil novo sem diretório não persistia nada (falha silenciosa); duas instâncias no mesmo profile sobrescreviam uma à outra | `todo/write`/plano gravam na hora; `mkdirSync` recursivo; merge ao salvar (`mergeWithDisk`) sob trava de arquivo e tmp único por processo |
+| 36 | `since=<stamp>` escondia mudanças só de uso (⚡ parado) e o POST aceitava corpo `null`/`{"text":5}` com 500 | O stamp inclui o uso; corpo inválido = 400; PATCH também tem teto de 100 KB |
 
 ---
 
@@ -215,13 +308,35 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | Comprimento máx. do prompt | 10.000 chars (truncado com marcador) |
 | Body HTTP máx. | 100 KB (413) |
 | Timeout LLM | 120 s |
-| Rate limit (aprimoramento manual) | 1 req / 3 s |
+| Rate limit (aprimoramento manual) | 1 req / 3 s, **global** (variável de módulo, não por sessão); auto-plano ignora |
+| Auto-plano | cooldown 5 s/sessão, texto ≥ 8 chars |
+| Geração do LLM (`parseTaskList`) | ≤ 30 tasks, `content` ≤ 300 chars, ≤ 5 `dependsOn` por task |
 | Content-Type | `application/json` obrigatório (415) |
 | CORS | `Allow-Origin: *`, métodos `GET, POST, PATCH, DELETE, OPTIONS` |
-| Tasks por plano / todos ao vivo | 40 / 60 (corte) |
+| Tasks por plano / todos ao vivo / linhas compostas | 10.000 cada (`MAX_TASKS`; mantém as mais recentes) |
+| Profundidade de subagentes / vínculos | 10.000 / 10.000 (`MAX_DEPTH`) |
 | Auto-debug tasks | máx. 3 por plano |
-| Persistência | retenção 7 dias, máx. 50 sessões, escrita atômica |
-| Estado em memória | prune para 50 sessões |
+| Persistência | retenção 7 dias, máx. 200 sessões-raiz (filhos não contam), escrita atômica |
+| Painel | janela de 400 linhas; indentação visual até 12 níveis |
+| Saída por chamada | `maxOutputTokens` 4096 (enhance), `autoPlanMaxOutputTokens` 1536 (nunca acima do teto do modelo) |
+| Contexto Deep | `maxContextChars` 4.000 (usuário 600 / assistente 300 por mensagem) |
+| Auto-plano | `autoPlanMinChars` 40, `autoPlanMaxPerHour` 30 por sessão, uma chamada por vez |
+| Preferências / contadores | 5.000 sessões de toggle, 1.000 de uso |
+
+### 8.1 Consumo de tokens
+
+Estimativas com ≈3,6 chars/token, montando os prompts reais do plugin (nenhum provedor foi chamado; o consumo real vem do chunk `usage`, exposto no `⚡`):
+
+| Chamada | Entrada | Saída | Quando |
+|---|---|---|---|
+| ✨ Enhance Deep | ≈2,2k (histórico longo; ≈1,3k com pouco contexto) | 0,5–1,5k | clique manual |
+| ✨ Enhance Quick | ≈0,46k | 0,5–1,5k | clique manual |
+| Auto-plano `smart` (Quick, só plano) | ≈0,35k | ≈0,15–0,3k | prompt substancial, sem plano ativo |
+| Auto-plano antes da 1.6 (Deep, texto + plano) | ≈3,4k | ≈1,2k | **toda** mensagem de 8+ chars |
+| `## Task Management` | +≈250 | n/a | no prompt (manual) ou contexto dinâmico (auto) |
+| `todo_write` (do modelo) | n/a | ≈25 por task por chamada | a tool substitui a lista inteira; o texto pede lote |
+
+Efeito líquido: o plugin **aumenta** o consumo (chamadas extras, instruções no histórico e `todo_write` mais frequente); o ganho é de qualidade e rastreio, não medido em tokens. O medidor de sessão do DSH não vê essas chamadas, por isso o contador próprio.
 
 ---
 
@@ -239,8 +354,37 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/system-prompt.md>
 - **Grupo `packages/context`** — plugins de contexto de request (workspace, tempo, referências)
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/README.md>
-- **`@deepseek-ai/dsh-hooks-claude-code`** — pipeline de interceptação (`tools/pre-execute`, `tools/post-execute`, `agent/error`), base da detecção de falhas para auto-correção
+- **`@deepseek-ai/dsh-hooks-claude-code`** — ponte de hooks (`agent/pre-step`, `tools/pre-execute`, `tools/post-execute`, `agent/turn-stopping`, `subagent/*`). Usada só para entender a pipeline e as mensagens de erro (`HOOK_DENIED`); **não** documenta `agent/error`
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/hooks-claude-code/README.md>
+- **Sessions** — `SessionEventMap` (`tool/call` log-only antes da execução, `tool/result` com `isError`/`error`, `user/message` com `source`), `Session.deriveMessages()`, `snapshotEvents()`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/session.md>
+- **Core** — `Agent` (`cancel`, `inject`, `session`), evento `agent/error`, `AgentCancelCause`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/core.md>
+- **Subagents** — `ctx.subagents`, `subagent/start`/`subagent/end`, `interrupt`, `namesOf`, árvore e catálogo
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/subagent.md>
+- **Tool Execution Pipeline** — ordem `tool/call` → execução → `tool/result`
+  <https://zread.ai/deepseek-ai/deepseek-harness/17-tool-execution-pipeline>
+
+Os formatos acima foram conferidos contra o código-fonte do **DSH 44.7.0** instalado (`dsh-session`, `dsh-agent`, `dsh-subagent`, `dsh-system-prompt`, `dsh-tool-todo`, `dsh-llm`). Divergência conhecida da doc mais nova: `AssembleContext.session` (44.7.0 expõe `agent`).
+
+### Documentação do DSH usada pelo Enhance Prompt
+
+APIs que o fluxo de aprimoramento (`/enhance`, rota web e card do composer) usa de fato. Cada página foi lida; o que o plugin usa de cada uma:
+
+- **LLM Streaming** — `ctx.llm.stream`, `Message`/`ContentBlock`, protocolo `StreamChunk` (`text-delta`, `finish`, `failure`)
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/llm-streaming.md>
+- **Human Commands** — `ctx.commands.register`, `CommandDefinition` (`name`, `description`, `input.hint`), `CommandInvocation` (`agent`, `rawInput`, `signal`) e `CommandResult` (`success`/`error` com `text`), usados pelo `/enhance`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/commands.md>
+- **HTTP Server** — `ctx.webServer.register({ kind, path, handler })`, handler `(req, res, peer?)`, ordem de match (exato, prefixo mais longo, fallback) e `auth` (padrão `required`; o plugin não declara `auth`, então a rota exige Peer autenticado)
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web-server.md>
+- **Web Client Slots** — `ctx.slots.inject`/`register`, cardinalidade `list`, props padrão `useInput`/`inputActions` (`ui-conversation`) e a hierarquia que contém `conversation.input.right` e `conversation.composer.dock` sob `conversation.composer.bar`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/slots.md>
+- **Client Modules** — `dsh.client` no `package.json`, `exports["./client"]`, `inject`/`immediately`, grafo `window.__DSH_BOOT__` e a rota `/plugins` que serve o `client.js`
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/client-modules.md>
+- **Working Directory** — `ctx.workingDirectory.get(session)` (leitura sem I/O do diretório efetivo); o contexto de diretório nunca entra no system prompt
+  <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/working-directory.md>
+
+Para as APIs de sessão, agente e subagente usadas pelo Task Plan, veja as referências acima (Sessions, Core, Subagents e Tool Execution Pipeline).
 
 ### Documentação externa (exemplos/inspiração)
 

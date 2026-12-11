@@ -2,6 +2,10 @@
  * Enhance Prompt — Host half.
  * Registers the /enhance slash command AND a web route for the client button.
  * v1.2.0: Task Plan — structured task list generation + live todo_write tracking.
+ * v1.6.0: cost controls (smart auto plan, plan-only calls, lowest reasoning effort, output caps, usage tracking),
+ * abort propagation, owner-only route. v1.5.0: audited against the DSH docs — committed-only todo tracking, tool/result
+ * failure detection, subagent task hierarchy, sticky plan<->todo matching, log-backed
+ * reconciliation and an auto-plan that reaches the model through ctx.systemPrompt.
  * Transforms a brief user prompt into a highly detailed, technically precise prompt
  * via the configured LLM, grounded in the actual session and workspace context.
  *
@@ -26,6 +30,8 @@ const QUICK_SYSTEM_PROMPT = `You are a prompt engineer. Expand the user's brief 
 5. Reply with ONLY the enhanced prompt — no preamble, no quotes, no meta-text.
 6. If the input already contains an error message or warning, preserve it verbatim in a "## Mensagem Original" block.
 7. If the prompt is already detailed, make minimal improvements.`
+
+const PLAN_ONLY_SYSTEM_PROMPT = `You are a task planner for a software assistant. Read the user's request (and the context, if any) and reply with ONLY the task list block described below. Do not rewrite the request, add commentary, or write anything outside the block.`
 
 const DEEP_SYSTEM_PROMPT = `You are an expert prompt engineer specializing in software development tasks. Your job is to transform the user's brief prompt into a highly detailed, technically precise, and comprehensive prompt that will produce the best possible result from an AI coding assistant.
 
@@ -56,38 +62,45 @@ Then add debugging context and instructions AROUND it. Never remove, summarize, 
  * task breakdown after the enhanced text. Parsed and stripped host-side; a
  * malformed block degrades gracefully to "enhanced text only" (legacy flow).
  */
-function taskListSuffix(quick) {
+function taskListSuffix(quick, planOnly) {
   return `
 
 TASK LIST REQUIREMENT (mandatory final output step):
-After the enhanced prompt text, on a new line, append EXACTLY this block and nothing else after it:
+${planOnly
+    ? 'Output EXACTLY this block and nothing else (no enhanced prompt, no commentary):'
+    : 'After the enhanced prompt text, on a new line, append EXACTLY this block and nothing else after it:'}
 <task_list>
 {"tasks":[{"id":"T1","content":"...","weight":1,"estimate":15,"dependsOn":[]}]}
 </task_list>
 Rules for the task list:
 - ${quick
-    ? 'Produce 3 to 6 MACRO tasks (high-level phases only).'
-    : 'Produce 5 to 12 GRANULAR tasks, using dependsOn to express ordering where it matters.'}
+    ? 'Produce 3 to 5 MACRO tasks (high-level phases only).'
+    : 'Produce 5 to 8 GRANULAR tasks, using dependsOn to express ordering where it matters.'}
 - id: sequential "T1", "T2", ...
-- content: imperative, max ~12 words, SAME LANGUAGE as the enhanced prompt.
+- content: imperative, max ~12 words, SAME LANGUAGE as the enhanced prompt. Every task must have DIFFERENT content (no duplicates).
 - weight: integer 1-5 estimating relative effort/complexity of the task.
 - estimate: integer minutes you expect this task to take for a competent developer (1-480).
-- dependsOn: array of task ids that must complete before this one (empty array if none).
+- dependsOn: array of EARLIER task ids that must complete before this one (empty array if none).
 - If the user input is a trivial question or small talk (not a work request), output <task_list>{"tasks":[]}</task_list>.
 - The block must be valid JSON inside the tags. No comments, no trailing commas.`
 }
 
 /**
- * Section appended to the enhanced prompt itself so the executing model keeps
- * the Task Plan alive through DSH's built-in todo_write tool (live tracking).
+ * Instructions that keep the Task Plan alive through DSH's built-in todo_write
+ * tool (live tracking). Used both inside the enhanced prompt and as the dynamic
+ * context injected for auto plans.
  */
+function taskManagementBody(tasks) {
+  const lines = tasks.map((t) => `- ${t.content}`).join('\n')
+  return `Track this task list with the todo_write tool. Every call REPLACES the whole list, so send the complete array. Create the tasks at the start, copy each task's text EXACTLY as written below (do not reword it, never repeat a text), keep at most one task in_progress, and mark tasks completed as they finish. Call todo_write only when a task changes status and batch several changes into one call when you can; do not resend an unchanged list. If the plan changes (errors, discoveries), update the list instead of abandoning it.
+${lines}`
+}
+
 function taskManagementSection(tasks) {
-  const lines = tasks.map((t) => `- [ ] ${t.content}`).join('\n')
   return `
 
 ## Task Management
-Track this exact task list with the todo_write tool. Every todo_write call REPLACES the whole list, so always send the complete array. Create all tasks at the start, keep at most one task in_progress at a time, mark each one completed as soon as it is done, and never drop a task unless its work is truly finished or cancelled. If the plan needs to change (errors, new discoveries), update the todo list with todo_write instead of abandoning it.
-${lines}`
+${taskManagementBody(tasks)}`
 }
 
 export const inject = ['commands', 'llm', 'webServer', 'agents', 'workingDirectory']
@@ -97,7 +110,19 @@ const MAX_PROMPT_LENGTH = 10000       // Max chars for input prompt
 const MAX_BODY_SIZE = 100 * 1024      // Max HTTP body size (100 KB)
 const LLM_TIMEOUT_MS = 120000         // 2 min timeout for LLM stream
 const RATE_LIMIT_MS = 3000            // Min 3s between enhancement requests
-let lastRequestTime = 0               // Rate limiter state
+const MAX_TASKS = 10000               // Max tasks per list (plan, live todos and composed tree)
+const MAX_DEPTH = 10000               // Max subagent nesting depth
+const MAX_GENERATED_TASKS = 30        // Max tasks accepted from one LLM generation
+const MAX_SESSIONS = 200              // Max sessions kept in memory / on disk
+const RETENTION_MS = 7 * 24 * 3600 * 1000
+const MATCH_THRESHOLD = 0.5           // Min similarity to link a todo to a planned task
+const FUZZY_BUDGET = 250000           // Max (todos x plan tasks) comparisons per fold
+const MAX_USAGE_ENTRIES = 1000        // Usage counters kept (per session)
+const MAX_PREFS = 5000                // Toggle preferences kept
+const LOCK_TRIES = 20                 // State-file lock: attempts before saving unlocked
+const LOCK_WAIT_MS = 10               // ...wait between attempts
+const LOCK_STALE_MS = 5000            // ...a lock older than this is abandoned (dead process)
+let lastRequestTime = 0               // Rate limiter state (time of the last SUCCESSFUL manual enhancement)
 
 export function apply(ctx, config) {
   // Capture service references at activation time (context is active here).
@@ -108,17 +133,41 @@ export function apply(ctx, config) {
   const commands = ctx.commands
   const webServer = ctx.webServer
   const workingDirectory = ctx.workingDirectory
+  // Optional services (absent in some compositions): never required to load.
+  let subagentsSvc = null
+  try { subagentsSvc = ctx.subagents || null } catch { subagentsSvc = null }
+  let systemPromptSvc = null
+  try { systemPromptSvc = ctx.systemPrompt || null } catch { systemPromptSvc = null }
 
-  // --- Task Plan state: sessionId -> { planId, mode, tasks, todos, source, updatedAt } ---
+  // --- Task Plan state: sessionId -> { planId, rev, mode, tasks, todos, source, instructed, updatedAt } ---
   // `tasks`  = plan generated at enhance time (weights + dependencies).
-  // `todos`  = live status folded from the model's todo_write tool calls.
+  // `todos`  = live status folded from the model's committed todo/write snapshots;
+  //            each item may carry `planTaskId` (sticky link to a planned task).
+  //            `null` = never written, `[]` = the model cleared the list.
   const todoState = new Map()
 
   // Per-session Task Plan auto-generation preference (reported by the client
-  // toggle). When true, every user message in that session auto-generates a
-  // task plan in the background.
+  // toggle). When true, every direct user message in that session auto-generates
+  // a task plan in the background.
   const taskPlanPrefs = new Map()
   const autoPlanCooldown = new Map() // sessionId -> last auto-gen timestamp
+
+  // Subagent hierarchy: childSessionId -> { parentSid, anchor, name, provider, createdAt }.
+  // `anchor` is the normalized content of the parent's active task when the
+  // subagent started; the child's tasks render as sub-tasks of that task.
+  const subagentLinks = new Map()
+  let linksVersion = 0
+
+  // tool/call bookkeeping so a failing tool/result can name the tool.
+  const callNames = new Map()
+  const reconciled = new Set()
+
+  // Cost bookkeeping and concurrency guards.
+  // usageStats: sessionId -> { calls, autoCalls, unreported, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, last, updatedAt }
+  const usageStats = new Map()
+  const manualInFlight = new Set()  // sessions with a running manual enhancement
+  const autoPlanInFlight = new Set() // sessions with a running auto plan
+  const autoPlanTimes = new Map()   // sessionId -> timestamps of recent auto plans
 
   // --- Durable persistence: Task Plans survive app restarts ---
   const STATE_VERSION = 1
@@ -127,92 +176,301 @@ export function apply(ctx, config) {
     const profileDir = process.env.DSH_PROFILE_DIR
       || path.join(os.homedir(), '.dsh', 'profiles', process.env.DSH_PROFILE || 'desktop')
     stateFile = path.join(profileDir, 'enhance-prompt-state.json')
+  /* node:coverage ignore next */ // unreachable defensive guard: path.join/os.homedir do not throw on supported platforms
   } catch { stateFile = null }
 
   let saveTimer = null
+  // Ids this instance dropped on purpose (panel clear, pruning, eviction): never re-imported from the shared file.
+  const forgotten = new Set()
+  function forget(id) {
+    forgotten.add(id)
+    if (forgotten.size > MAX_PREFS) forgotten.delete(forgotten.keys().next().value)
+  }
+  /** The state file as another instance of this plugin (same profile) last wrote it, or null. */
+  function readDiskState() {
+    try {
+      const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      return data && data.version === STATE_VERSION ? data : null
+    } catch { return null }
+  }
+  /**
+   * Union of this instance's entries and the file's: an entry only the file knows (written by another
+   * instance on the same profile) is kept, and when both know it the newer stamp wins. Ids this
+   * instance forgot on purpose stay gone; entries past retention are dropped.
+   */
+  function mergeWithDisk(mem, rows, stampOf, cutoff) {
+    const out = new Map(mem)
+    if (!Array.isArray(rows)) return [...out]
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue
+      const [key, val] = row
+      if (forgotten.has(key) || !val || typeof val !== 'object') continue
+      const stamp = stampOf(val)
+      if (stamp < cutoff) continue
+      const cur = out.get(key)
+      if (!cur || stamp > stampOf(cur)) out.set(key, val)
+    }
+    return [...out]
+  }
+  // Cross-process lock around read-merge-write: the file's `.lock` is created with O_EXCL (atomic). A lock older than
+  // LOCK_STALE_MS belongs to a dead process and is taken over; after LOCK_TRIES attempts the save proceeds unlocked
+  // (a late merge is better than a lost save).
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4))
+  function acquireStateLock() {
+    const lock = stateFile + '.lock'
+    for (let i = 0; i < LOCK_TRIES; i++) {
+      try {
+        fs.closeSync(fs.openSync(lock, 'wx'))
+        return lock
+      } catch (err) {
+        if (err?.code !== 'EEXIST') return null // cannot lock here (permissions...): save unlocked
+        try {
+          if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lock); continue }
+        } catch { /* the lock vanished or cannot be inspected: just retry */ }
+        Atomics.wait(sleepBuf, 0, 0, LOCK_WAIT_MS)
+      }
+    }
+    return null
+  }
+  function releaseStateLock(lock) {
+    if (!lock) return
+    try { fs.unlinkSync(lock) } catch { /* already gone */ }
+  }
   function writeStateNow() {
+    /* node:coverage ignore next */ // unreachable defensive guard: stateFile is always a string
     if (!stateFile) return
     try {
-      const payload = {
-        version: STATE_VERSION,
-        savedAt: Date.now(),
-        todoState: [...todoState.entries()],
-        taskPlanPrefs: [...taskPlanPrefs.entries()],
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true }) // a fresh profile has no directory yet
+      const lock = acquireStateLock()
+      try {
+        const disk = readDiskState()
+        const cutoff = Date.now() - RETENTION_MS
+        const prefs = new Map(taskPlanPrefs)
+        for (const row of (Array.isArray(disk?.taskPlanPrefs) ? disk.taskPlanPrefs : [])) {
+          if (Array.isArray(row) && !prefs.has(row[0]) && typeof row[1] === 'boolean') prefs.set(row[0], row[1])
+        }
+        const payload = {
+          version: STATE_VERSION,
+          savedAt: Date.now(),
+          todoState: mergeWithDisk(todoState, disk?.todoState, (v) => v.updatedAt || 0, cutoff),
+          taskPlanPrefs: [...prefs.entries()],
+          subagentLinks: mergeWithDisk(subagentLinks, disk?.subagentLinks, (v) => v.createdAt || 0, cutoff),
+          usageStats: mergeWithDisk(usageStats, disk?.usageStats, (v) => v.updatedAt || 0, cutoff),
+        }
+        const tmp = stateFile + '.' + process.pid + '.tmp' // unique per process: two hosts never share a half-written file
+        fs.writeFileSync(tmp, JSON.stringify(payload))
+        fs.renameSync(tmp, stateFile)
+      } finally {
+        releaseStateLock(lock)
       }
-      const tmp = stateFile + '.tmp'
-      fs.writeFileSync(tmp, JSON.stringify(payload))
-      fs.renameSync(tmp, stateFile)
     } catch (err) {
       console.warn('[enhance-prompt] state save failed:', err?.message)
     }
   }
   function saveState() {
+    /* node:coverage ignore next */ // unreachable defensive guard: stateFile is always a string
     if (!stateFile) return
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = setTimeout(writeStateNow, 500)
   }
+  /** Persist right now (no debounce): used for the model's committed todo/write and for stored plans, so a hard kill never loses them. */
+  function saveStateNow() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
+    writeStateNow()
+  }
   function loadState() {
+    /* node:coverage ignore next */ // unreachable defensive guard: stateFile is always a string
     if (!stateFile) return
     try {
       const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
       if (!data || data.version !== STATE_VERSION) return
-      const cutoff = Date.now() - 7 * 24 * 3600 * 1000 // keep 7 days
+      const cutoff = Date.now() - RETENTION_MS // keep 7 days
       for (const [sid, st] of (data.todoState || [])) {
         if (st && typeof st === 'object' && (st.updatedAt || 0) >= cutoff) todoState.set(sid, st)
       }
       for (const [sid, v] of (data.taskPlanPrefs || [])) {
         taskPlanPrefs.set(sid, v === true)
       }
+      for (const [child, link] of (data.subagentLinks || [])) {
+        if (link && typeof link === 'object' && link.parentSid && (link.createdAt || 0) >= cutoff) {
+          subagentLinks.set(child, link)
+        }
+      }
+      for (const [sid, u] of (data.usageStats || [])) {
+        if (u && typeof u === 'object' && (u.updatedAt || 0) >= cutoff) usageStats.set(sid, u)
+      }
       pruneTodoState()
     } catch { /* first run or unreadable file: start fresh */ }
   }
   loadState()
 
+  /**
+   * Keep at most MAX_SESSIONS top-level sessions (oldest evicted first). Subagent
+   * sessions are not counted: they live and die with their root, so a deep
+   * subagent chain is never cut in the middle.
+   */
   function pruneTodoState() {
-    if (todoState.size <= 50) return
-    const entries = [...todoState.entries()].sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0))
-    while (todoState.size > 50 && entries.length) {
-      todoState.delete(entries.shift()[0])
+    const roots = [...todoState.entries()].filter(([sid]) => !subagentLinks.has(sid))
+    if (roots.length <= MAX_SESSIONS) return
+    /* node:coverage ignore next */ // unreachable defensive guard: loaded/stored entries always carry updatedAt
+    roots.sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0))
+    let excess = roots.length - MAX_SESSIONS
+    for (const [sid] of roots) {
+      if (excess-- <= 0) break
+      const doomed = [sid, ...descendantsOf(sid)]
+      for (const d of doomed) {
+        todoState.delete(d)
+        subagentLinks.delete(d)
+        forget(d)
+      }
+      linksVersion++
     }
   }
 
   // detailLevel: 'quick' (fast, no context) or 'deep' (full context grounding)
   const detailLevel = config.detailLevel || 'deep'
-  const isQuick = detailLevel === 'quick'
-  const systemPrompt = config.systemPrompt || (isQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT)
-  const includeContext = isQuick ? false : (config.includeContext !== false)
-  const maxContextMessages = config.maxContextMessages || (isQuick ? 3 : 10)
 
-  // --- Live tracking: fold todo state + auto-correction from session logs ---
+  // --- Cost controls (every option has a safe default) ---
+  const posInt = (v, d) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : d)
+  // Auto plan: 'smart' (default) = only when it can help; 'always' = every direct prompt; 'off'.
+  const autoPlanMode = ['off', 'smart', 'always'].includes(config.autoPlan) ? config.autoPlan : 'smart'
+  const autoPlanDetail = config.autoPlanDetailLevel === 'deep' ? 'deep' : 'quick'
+  const autoPlanMinChars = Math.max(8, posInt(config.autoPlanMinChars, 40))
+  const autoPlanMaxPerHour = Number.isFinite(config.autoPlanMaxPerHour) ? Math.max(0, Math.floor(config.autoPlanMaxPerHour)) : 30 // 0 = unlimited
+  const maxOutputTokens = posInt(config.maxOutputTokens, 4096)
+  const autoPlanMaxOutputTokens = posInt(config.autoPlanMaxOutputTokens, 1536)
+  // 'lowest' (default) = least reasoning the model offers; 'default' = leave the model's default; or an explicit effort id.
+  const reasoningSetting = typeof config.reasoningEffort === 'string' && config.reasoningEffort ? config.reasoningEffort : 'lowest'
+  const temperature = Number.isFinite(config.temperature) ? config.temperature : undefined
+  const maxContextChars = Number.isFinite(config.maxContextChars) && config.maxContextChars >= 0 ? Math.floor(config.maxContextChars) : 4000
+  const panelMode = config.panel === 'off' ? 'off' : 'on'
+
+  /** Count one LLM call (and the provider-reported tokens, when the adapter sends a usage chunk). */
+  function addUsage(sid, usage, kind) {
+    if (!sid) return
+    const u = usageStats.get(sid) || { calls: 0, autoCalls: 0, unreported: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, last: null, updatedAt: 0 }
+    u.calls++
+    if (kind === 'auto') u.autoCalls++
+    if (usage) {
+      u.inputTokens += usage.inputTokens || 0
+      u.outputTokens += usage.outputTokens || 0
+      u.reasoningTokens += usage.reasoningTokens || 0
+      u.cacheReadTokens += usage.cacheReadTokens || 0
+      u.last = { kind, inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, reasoningTokens: usage.reasoningTokens || 0 }
+    } else {
+      u.unreported++
+      u.last = { kind }
+    }
+    u.updatedAt = Date.now()
+    usageStats.set(sid, u)
+    if (usageStats.size > MAX_USAGE_ENTRIES) {
+      const evicted = usageStats.keys().next().value
+      usageStats.delete(evicted)
+      forget(evicted)
+    }
+    saveState()
+  }
+
+  // --- Plan <-> todo matching (TodoItem has no id: link by content, then keep the link) ---
+
+  /**
+   * Link each todo to a planned task. Priority: link inherited from the previous
+   * snapshot (same content) > exact content > best fuzzy similarity (one-to-one).
+   * The resulting `planTaskId` is stored, so later rewordings keep their plan metadata.
+   */
+  function linkTodosToPlan(items, planTasks, prevTodos) {
+    if (!planTasks.length || !items.length) return
+    const planById = new Map(planTasks.map((p) => [p.id, p]))
+    const planByKey = new Map()
+    for (const p of planTasks) {
+      const k = normContent(p.content)
+      if (k && !planByKey.has(k)) planByKey.set(k, p)
+    }
+    const prevByKey = new Map()
+    for (const t of prevTodos || []) prevByKey.set(normContent(t.content), t)
+    const used = new Set()
+
+    for (const it of items) { // pass 1: inherited link or exact content
+      const key = normContent(it.content)
+      let pid = prevByKey.get(key)?.planTaskId
+      if (!(pid && planById.has(pid) && !used.has(pid))) {
+        pid = null
+        const p = planByKey.get(key)
+        if (p && !used.has(p.id)) pid = p.id
+      }
+      if (pid) { it.planTaskId = pid; used.add(pid) }
+    }
+
+    const unmatched = items.filter((it) => !it.planTaskId)
+    if (!unmatched.length) return
+    if (unmatched.length * planTasks.length > FUZZY_BUDGET) return // pathological size: exact links only
+    for (const it of unmatched) { // pass 2: fuzzy, one-to-one
+      const idx = items.indexOf(it)
+      let best = null
+      let bestScore = 0
+      for (let i = 0; i < planTasks.length; i++) {
+        const p = planTasks[i]
+        if (used.has(p.id)) continue
+        let s = similarity(it.content, p.content)
+        if (s > 0 && i === idx) s = Math.min(1, s + 0.05) // positional prior
+        if (s > bestScore) { best = p; bestScore = s }
+      }
+      if (best && bestScore >= MATCH_THRESHOLD) { it.planTaskId = best.id; used.add(best.id) }
+    }
+  }
+
+  // --- Live tracking: fold committed todo state + failure auto-correction ---
   // Sources (all fire-and-forget, fully guarded):
-  //  - `tool/call` with name todo_write  -> instant status mirror (pre-commit)
-  //  - `todo/write` snapshot event       -> authoritative committed list
-  //  - `tool/call` with error markers    -> auto-inject a Debug task (max 3)
-  //  - `agent/error`                     -> auto-inject a Debug task
+  //  - `todo/write` session event  -> authoritative committed list (log-only, `{ todos }`)
+  //  - `tool/result` with isError  -> auto-inject a Debug task (max 3)
+  //  - `agent/error`               -> auto-inject a Debug task
+  //  - `subagent/start`            -> link the child's tasks under the parent's active task
+  //  - `user/message` (direct)     -> auto plan when the toggle is ON
+  // NOTE: `tool/call` is NOT used to mirror todo_write: it is logged BEFORE the
+  // tool validates its input, so a rejected list would show up as if committed.
   let disposeEventListener = () => {}
   let disposeErrorListener = () => {}
+  let disposeSubagentListener = () => {}
+  let disposeContext = () => {}
 
   function foldTodosInto(sid, rawTodos) {
     if (!sid || !Array.isArray(rawTodos)) return
-    const todos = rawTodos.slice(0, 60).map((t, i) => ({
-      id: 'L' + (i + 1),
-      content: String(t?.content ?? '').slice(0, 300),
-      status: t?.status === 'completed' ? 'completed'
-        : t?.status === 'in_progress' ? 'in_progress'
-        : 'pending',
-    }))
     const prev = todoState.get(sid)
+    const planTasks = Array.isArray(prev?.tasks) ? prev.tasks : []
+    const prevByKey = new Map()
+    for (const t of prev?.todos || []) prevByKey.set(normContent(t.content), t)
+
+    const items = []
+    for (const t of rawTodos.slice(0, MAX_TASKS)) {
+      const content = String(t?.content ?? '').trim().slice(0, 300)
+      if (!content) continue
+      const item = {
+        id: 'L' + (items.length + 1),
+        content,
+        status: t?.status === 'completed' ? 'completed'
+          : t?.status === 'in_progress' ? 'in_progress'
+          : 'pending',
+      }
+      if (prevByKey.get(normContent(content))?.auto === true) item.auto = true
+      items.push(item)
+    }
+    linkTodosToPlan(items, planTasks, prev?.todos)
+
+    const cleared = items.length === 0
     todoState.set(sid, {
+      ...(prev || {}),
       planId: prev?.planId || Date.now(),
       rev: prev?.rev || Date.now(),
       mode: prev?.mode || 'deep',
-      tasks: prev?.tasks || [],
-      todos,
+      // The model cleared its list: the plan is over, drop the planned tasks too.
+      tasks: cleared ? [] : planTasks,
+      todos: items,
       source: 'live',
+      dueTasks: [], // the model is tracking now: nothing is pending instruction
       updatedAt: Date.now(),
     })
     pruneTodoState()
-    saveState()
+    saveStateNow()
   }
 
   function injectDebugTask(sid, label) {
@@ -221,6 +479,7 @@ export function apply(ctx, config) {
     const content = 'Debug: ' + label
     if (state.todos.some((t) => normContent(t.content) === normContent(content))) return
     if (state.todos.filter((t) => t.auto).length >= 3) return // cap auto-branching
+    if (state.todos.length >= MAX_TASKS) return
     state.todos = state.todos.concat([{
       id: 'D' + (state.todos.length + 1),
       content,
@@ -231,45 +490,331 @@ export function apply(ctx, config) {
     saveState()
   }
 
+  function rememberCall(callId, name) {
+    if (!callId) return
+    callNames.set(callId, name || 'tool')
+    if (callNames.size > 500) callNames.delete(callNames.keys().next().value)
+  }
+
+  /** tool/result: `{ message: { toolCallId, isError }, error?: { name, code } }` */
+  function handleToolResult(sid, data) {
+    const msg = data?.message
+    if (!(msg?.isError === true || data?.error)) return
+    const code = String(data?.error?.code || '')
+    const errName = String(data?.error?.name || '')
+    // Cancellations and policy denials are intentional, not bugs to debug.
+    if (/ABORT|DENIED|REJECTED|CANCEL|BLOCKED/i.test(code + ' ' + errName)) return
+    const name = callNames.get(msg?.toolCallId) || 'tool'
+    if (name === 'todo_write') return // the model already sees the validation error
+    injectDebugTask(sid, 'fix failing ' + name + ' call')
+  }
+
   /**
-   * Auto Task Plan: when the client toggle is ON for a session, every user
-   * message triggers a background task-plan generation (fire-and-forget).
-   * Cooldown of 5s per session avoids duplicate runs on quick resends.
+   * Direct user prompts have `source.kind === 'user'` (or no source). Injected
+   * context, reminders, goal continuations and agent-to-agent messages are
+   * `user/message` events too, but carry another producer's kind.
+   */
+  function isDirectUserMessage(data) {
+    const kind = data?.source?.kind
+    return !kind || kind === 'user'
+  }
+
+  // Short acknowledgements never start a new plan ("sim", "pode fazer", "ok, continue"...).
+  const CONFIRMATION_RE = /^(sim|n[aã]o|ok|okay|beleza|blz|certo|continue|continua|segue|yes|yep|nope|proceed|thanks|thank you|obrigad[oa]|valeu|perfeito|[oó]timo)\b/i
+
+  /** Why an auto plan should NOT run for this prompt (null = run it). */
+  function autoPlanSkipReason(sid, text) {
+    if (autoPlanMode === 'off') return 'off'
+    if (autoPlanInFlight.has(sid)) return 'in-flight'
+    /* node:coverage ignore next */ // unreachable defensive guard: text is always a string here
+    const trimmed = String(text || '').trim()
+    if (trimmed.startsWith('/')) return 'command'
+    const nowTs = Date.now()
+    if (autoPlanMaxPerHour > 0) {
+      const recent = (autoPlanTimes.get(sid) || []).filter((t) => nowTs - t < 3600000)
+      if (recent.length >= autoPlanMaxPerHour) return 'hourly-cap'
+    }
+    if (autoPlanMode === 'always') return null
+    if (trimmed.length < autoPlanMinChars) return 'short'
+    // An acknowledgement is short: a long sentence that merely starts with "ok"/"continue" is an instruction.
+    if (trimmed.split(/\s+/).length <= 8 && CONFIRMATION_RE.test(trimmed)) return 'confirmation'
+    const st = todoState.get(sid)
+    // A plan is already running (or waiting to start): do not stack another one.
+    // Auto-injected Debug tasks do not count as running work.
+    if (Array.isArray(st?.todos) && st.todos.some((t) => t.status !== 'completed' && !t.auto && !/^debug:/i.test(t.content))) return 'plan-active'
+    // A plan that was never started stops blocking after 30 minutes.
+    /* node:coverage ignore next */ // unreachable defensive guard: state entries always carry updatedAt
+    if (!Array.isArray(st?.todos) && Array.isArray(st?.tasks) && st.tasks.length > 0 && nowTs - (st.updatedAt || 0) < 30 * 60 * 1000) return 'plan-pending'
+    return null
+  }
+
+  /**
+   * Auto Task Plan: when the client toggle is ON for a session, a direct user
+   * message may trigger a background task-plan generation (fire-and-forget).
+   * Cost controls: smart filter (see autoPlanSkipReason), one call at a time per
+   * session, hourly cap, 5 s cooldown, a plan-only prompt (no rewritten prompt is
+   * generated), Quick context by default, a small output cap and the lowest
+   * reasoning effort.
    */
   function scheduleAutoPlan(sid, text) {
     try {
       const nowTs = Date.now()
       const last = autoPlanCooldown.get(sid) || 0
       if (nowTs - last < 5000) return
-      autoPlanCooldown.set(sid, nowTs)
-
+      if (autoPlanSkipReason(sid, text)) return
       const agent = agents.get(sid)
       if (!agent) return
+      autoPlanCooldown.set(sid, nowTs)
+      autoPlanInFlight.add(sid)
+      const times = (autoPlanTimes.get(sid) || []).filter((t) => nowTs - t < 3600000)
+      times.push(nowTs)
+      autoPlanTimes.set(sid, times)
 
       ;(async () => {
         try {
-          const result = await enhanceText(text, agent, undefined, detailLevel, true, true)
-          if (!result.tasks.length) return
-          const prev = todoState.get(sid)
-          const mergedTasks = mergeTaskLists(prev?.tasks, result.tasks)
-          const mergedTodos = prev?.todos ? mergeLiveTodos(prev.todos, result.tasks) : null
-          const rev = Date.now()
-          todoState.set(sid, {
-            planId: prev?.planId || rev,
-            rev: prev?.rev || rev,
-            mode: detailLevel,
-            tasks: mergedTasks,
-            todos: mergedTodos,
-            source: mergedTodos ? 'live' : 'plan',
-            updatedAt: rev,
+          const result = await enhanceText(text, agent, undefined, autoPlanDetail, true, {
+            kind: 'auto',
+            skipRateLimit: true,
+            planOnly: true,
+            maxTokens: autoPlanMaxOutputTokens,
+            provider: config.autoPlanProvider || undefined,
+            model: config.autoPlanModel || undefined,
           })
-          pruneTodoState()
-          saveState()
+          if (!result.tasks.length) return
+          storePlan(sid, result.tasks, autoPlanDetail, { instructed: false, keepRev: true })
         } catch {
           // Auto-generation must never surface errors to the user.
+        } finally {
+          autoPlanInFlight.delete(sid)
         }
       })()
     } catch { /* ignore */ }
+  }
+
+  /** Merge a generated plan into the session's state (never replaces). */
+  function storePlan(sid, newTasks, mode, opts) {
+    const prev = todoState.get(sid)
+    const prevKeys = new Set((prev?.tasks || []).map((t) => normContent(t.content)))
+    const mergedTasks = mergeTaskLists(prev?.tasks, newTasks)
+    const liveList = Array.isArray(prev?.todos) && prev.todos.length > 0 ? prev.todos : null
+    const mergedTodos = liveList ? mergeLiveTodos(liveList, newTasks, mergedTasks) : null
+    const rev = Date.now()
+    // Tasks the model has not been told about yet. A manual enhance embeds the
+    // instructions in the prompt itself; an auto plan delivers them through the
+    // dynamic prompt context until the model's next todo_write acknowledges them.
+    const added = mergedTasks.filter((t) => !prevKeys.has(normContent(t.content)))
+    const dueTasks = opts?.instructed === true ? (prev?.dueTasks || []) : (prev?.dueTasks || []).concat(added).slice(-MAX_TASKS)
+    todoState.set(sid, {
+      ...(prev || {}),
+      planId: prev?.planId || rev,
+      rev: opts?.keepRev ? (prev?.rev || rev) : rev,
+      mode,
+      tasks: mergedTasks,
+      todos: mergedTodos,
+      source: mergedTodos ? 'live' : 'plan',
+      dueTasks,
+      updatedAt: rev,
+    })
+    pruneTodoState()
+    saveStateNow()
+    return rev
+  }
+
+  // --- Log-backed reconciliation: the session log is the source of truth ---
+  function lastTodoWriteFromLog(session) {
+    try {
+      if (typeof session?.snapshotEvents !== 'function') return null
+      const events = session.snapshotEvents()
+      for (let i = events.length - 1; i >= 0; i--) {
+        const e = events[i]
+        if (e && e.type === 'todo/write') {
+          return Array.isArray(e.data?.todos) ? e.data.todos : null
+        }
+      }
+      return undefined // scanned the whole log: no todo/write
+    } catch { return null }
+  }
+
+  /** Once per session per process: rebuild the live list from the durable log. */
+  function reconcileFromLog(sid) {
+    if (!sid || reconciled.has(sid)) return
+    reconciled.add(sid)
+    try {
+      const session = agents.get(sid)?.session
+      if (!session) { reconciled.delete(sid); return }
+      const logged = lastTodoWriteFromLog(session)
+      if (!Array.isArray(logged)) return
+      const current = Array.isArray(todoState.get(sid)?.todos) ? todoState.get(sid).todos : null
+      /* node:coverage ignore next */ // unreachable defensive guard: list is always an array here
+      const sig = (list) => (list || []).map((t) => (t.status || '') + '|' + String(t.content ?? '').trim()).join('\n')
+      if (current && sig(current.filter((t) => !t.auto)) === sig(logged)) return
+      foldTodosInto(sid, logged)
+    } catch { /* reconciliation is best-effort */ }
+  }
+
+  // --- Subagent hierarchy ---
+  function childrenIndex() {
+    const kids = new Map()
+    for (const [child, link] of subagentLinks) {
+      const arr = kids.get(link.parentSid)
+      if (arr) arr.push([child, link])
+      else kids.set(link.parentSid, [[child, link]])
+    }
+    /* node:coverage ignore next */ // unreachable defensive guard: createdAt is always set on links
+    for (const arr of kids.values()) arr.sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0))
+    return kids
+  }
+
+  function descendantsOf(sid) {
+    const kids = childrenIndex()
+    const out = []
+    const seen = new Set([sid])
+    const queue = [sid]
+    while (queue.length) {
+      const cur = queue.shift()
+      for (const [child] of kids.get(cur) || []) {
+        if (seen.has(child)) continue
+        seen.add(child)
+        out.push(child)
+        queue.push(child)
+      }
+    }
+    return out
+  }
+
+  /** Display list of one session: live todos (with plan metadata) or the plan. */
+  function viewTodos(sid) {
+    const st = todoState.get(sid)
+    if (!st) return []
+    const plan = Array.isArray(st.tasks) ? st.tasks : []
+    if (Array.isArray(st.todos)) {
+      if (st.todos.length === 0) return [] // the model cleared its list
+      const byId = new Map(plan.map((p) => [p.id, p]))
+      return st.todos.map((t) => {
+        const p = t.planTaskId ? byId.get(t.planTaskId) : null
+        return {
+          id: p ? p.id : t.id,
+          content: t.content,
+          status: t.status,
+          weight: p?.weight || 1,
+          estimate: p?.estimate ?? null,
+          dependsOn: p?.dependsOn || [],
+          auto: t.auto === true || /^debug:/i.test(t.content),
+        }
+      })
+    }
+    return plan.map((t) => ({
+      id: t.id,
+      content: t.content,
+      status: 'pending',
+      weight: t.weight || 1,
+      estimate: t.estimate ?? null,
+      dependsOn: t.dependsOn || [],
+      auto: false,
+    }))
+  }
+
+  function anchorIndex(view, link) {
+    if (link.anchor) {
+      const i = view.findIndex((t) => normContent(t.content) === link.anchor)
+      if (i >= 0) return i
+    }
+    const active = view.findIndex((t) => t.status === 'in_progress')
+    if (active >= 0) return active
+    return view.length ? 0 : -1 // no active task: the first task
+  }
+
+  /**
+   * Flat, depth-annotated rows for a session and every subagent below it.
+   * Subagent tasks appear as sub-tasks of the parent's task they were started
+   * under, recursively. Iterative (explicit stack): depth is only limited by MAX_DEPTH.
+   */
+  function composeRows(rootSid) {
+    const kids = childrenIndex()
+    const rows = []
+    const visited = new Set([rootSid])
+    const stack = []
+
+    function makeFrame(sid, depth) {
+      const view = viewTodos(sid)
+      const links = kids.get(sid) || []
+      const anchored = new Map()
+      const loose = []
+      for (const [child, link] of links) {
+        const at = anchorIndex(view, link)
+        if (at < 0) { loose.push(child); continue }
+        const arr = anchored.get(at)
+        if (arr) arr.push(child)
+        else anchored.set(at, [child])
+      }
+      return { sid, depth, view, anchored, i: 0, queue: loose.slice(), looseDepth: depth }
+    }
+    function labelOf(sid) {
+      const l = subagentLinks.get(sid)
+      return l ? (l.name || String(sid).slice(0, 8)) : null
+    }
+
+    stack.push(makeFrame(rootSid, 0))
+    while (stack.length && rows.length < MAX_TASKS) {
+      const f = stack[stack.length - 1]
+      if (f.queue.length) {
+        const child = f.queue.shift()
+        const childDepth = f.queueDepth !== undefined ? f.queueDepth : f.depth + 1
+        if (!visited.has(child) && childDepth <= MAX_DEPTH) {
+          visited.add(child)
+          stack.push(makeFrame(child, childDepth))
+        }
+        continue
+      }
+      f.queueDepth = undefined
+      if (f.i >= f.view.length) { stack.pop(); continue }
+      const t = f.view[f.i]
+      rows.push({
+        key: f.sid + ':' + f.i,
+        id: t.id,
+        content: t.content,
+        status: t.status,
+        weight: t.weight,
+        estimate: t.estimate,
+        dependsOn: t.dependsOn,
+        auto: t.auto,
+        depth: f.depth,
+        sessionId: f.sid,
+        agent: labelOf(f.sid),
+      })
+      f.queue = (f.anchored.get(f.i) || []).slice()
+      f.queueDepth = f.depth + 1
+      f.i++
+    }
+    return rows
+  }
+
+  /** Cheap change marker for the whole tree (lets the client skip unchanged polls). */
+  function treeStamp(rootSid) {
+    let maxUpdated = todoState.get(rootSid)?.updatedAt || 0
+    for (const child of descendantsOf(rootSid)) {
+      const u = todoState.get(child)?.updatedAt || 0
+      if (u > maxUpdated) maxUpdated = u
+    }
+    // usage changes must bump the stamp too, or the client would keep a stale ⚡ counter
+    return maxUpdated + '.' + linksVersion + '.' + (todoState.get(rootSid)?.rev || 0) + '.' + (usageStats.get(rootSid)?.updatedAt || 0)
+  }
+
+  /** Stop the session's agent and its subagents (best effort, documented APIs). */
+  function cancelSessionWork(sid, descendants) {
+    for (const child of descendants) {
+      try {
+        if (typeof subagentsSvc?.interrupt === 'function') {
+          subagentsSvc.interrupt(child, { kind: 'user' })
+        } else {
+          agents.get(child)?.cancel?.({ kind: 'user' })
+        }
+      } catch { /* ignore */ }
+    }
+    try {
+      const agent = agents.get(sid)
+      if (agent && typeof agent.cancel === 'function') agent.cancel({ kind: 'user' })
+    } catch { /* ignore — stopping is best-effort */ }
   }
 
   try {
@@ -279,37 +824,30 @@ export function apply(ctx, config) {
         const sid = session?.id
         if (!sid) return
 
-        // 0) user message -> auto Task Plan when the toggle is ON for this session
+        // 0) direct user message -> auto Task Plan when the toggle is ON for this session
         if (event.type === 'user/message') {
-          if (taskPlanPrefs.get(sid) === true) {
+          if (taskPlanPrefs.get(sid) === true && isDirectUserMessage(event.data)) {
             const text = extractUserText(event)
             if (text && text.length >= 8) scheduleAutoPlan(sid, text)
           }
           return
         }
 
-        // 1) todo_write tool call (instant mirror)
+        // 1) tool/call (log-only, committed BEFORE execution): remember the tool name only
         if (event.type === 'tool/call') {
-          const data = event.data || {}
-          if (data.name === 'todo_write') {
-            let args = data.arguments
-            if (typeof args === 'string') {
-              try { args = JSON.parse(args) } catch { return }
-            }
-            if (args && Array.isArray(args.todos)) foldTodosInto(sid, args.todos)
-            return
-          }
-          // 2) failed tool call -> auto-correction branch
-          if (toolCallFailed(data)) {
-            injectDebugTask(sid, 'fix failing ' + (data.name || 'tool') + ' call')
-          }
+          rememberCall(event.data?.callId, event.data?.name)
           return
         }
 
-        // 3) committed todo/write snapshot (authoritative)
+        // 2) tool/result: failures carry `message.isError` / `error`
+        if (event.type === 'tool/result') {
+          handleToolResult(sid, event.data)
+          return
+        }
+
+        // 3) committed todo/write snapshot (authoritative, last write wins)
         if (event.type === 'todo/write') {
-          const raw = event.data?.todos ?? event.todos
-          foldTodosInto(sid, raw)
+          foldTodosInto(sid, event.data?.todos)
         }
       } catch {
         // Never break the session feed because of panel bookkeeping.
@@ -324,8 +862,10 @@ export function apply(ctx, config) {
   try {
     const offErr = ctx.on('agent/error', (payload) => {
       try {
-        const sid = payload?.agent?.session?.id
+        const sid = payload?.agent?.session?.id || payload?.agent?.id
         if (!sid) return
+        const errName = String(payload?.error?.name || '')
+        if (/abort/i.test(errName)) return // user cancellation is not a bug
         injectDebugTask(sid, 'investigate agent error (turn ' + (payload?.turn ?? '?') + ')')
       } catch { /* ignore */ }
     })
@@ -334,12 +874,120 @@ export function apply(ctx, config) {
     console.warn('[enhance-prompt] agent/error listener failed:', err?.message)
   }
 
+  // 5) subagent started -> its tasks become sub-tasks of the parent's active task
+  try {
+    const offSub = ctx.on('subagent/start', (info) => {
+      try {
+        const child = info?.id ?? info?.childId ?? info?.sessionId
+        const parent = info?.parentSessionId ?? info?.parentId
+        if (!child || !parent || child === parent) return
+        // `subagent/start` fires once per residency epoch (again on resume):
+        // keep the original anchor and creation order.
+        if (subagentLinks.has(child)) return
+        if (subagentLinks.size >= MAX_TASKS) return
+        // Refuse cycles and absurd nesting.
+        let depth = 1
+        let cur = parent
+        while (cur && subagentLinks.has(cur)) {
+          if (cur === child || ++depth > MAX_DEPTH) return
+          cur = subagentLinks.get(cur).parentSid
+        }
+        if (cur === child) return
+        let name = null
+        try { name = subagentsSvc?.namesOf?.(agents.get(child))?.self || null } catch { name = null }
+        const view = viewTodos(parent)
+        const active = view.find((t) => t.status === 'in_progress') || view.find((t) => t.status === 'pending') || view[0]
+        subagentLinks.set(child, {
+          parentSid: parent,
+          anchor: active ? normContent(active.content) : null,
+          name: name || info?.name || null,
+          provider: info?.provider || null,
+          createdAt: Date.now(),
+        })
+        linksVersion++
+        saveState()
+      } catch { /* ignore */ }
+    })
+    if (typeof offSub === 'function') disposeSubagentListener = offSub
+  } catch (err) {
+    console.warn('[enhance-prompt] subagent/start listener failed:', err?.message)
+  }
+
+  // 6) Auto plans reach the model without touching the user's prompt: a dynamic
+  //    prompt context (durable, cache-safe snapshot) carries the task instructions
+  //    until the model starts tracking with todo_write.
+  try {
+    if (typeof systemPromptSvc?.context === 'function') {
+      const off = systemPromptSvc.context({
+        name: 'enhance-prompt:task-plan',
+        order: 9000,
+        interpolate: false,
+        text: (assembleCtx) => {
+          try {
+            // DSH >= 44 exposes the assembling agent (`agent.session`); newer
+            // docs also describe `session` directly. Accept both.
+            const sid = assembleCtx?.agent?.session?.id || assembleCtx?.session?.id || assembleCtx?.agent?.id
+            const st = sid ? todoState.get(sid) : null
+            if (!st || !Array.isArray(st.dueTasks) || st.dueTasks.length === 0) return ''
+            if (taskPlanPrefs.get(sid) !== true) return ''
+            return '## Task Management\n' + taskManagementBody(st.dueTasks)
+          } catch { return '' }
+        },
+      })
+      if (typeof off === 'function') disposeContext = off
+    }
+  } catch (err) {
+    console.warn('[enhance-prompt] task-plan context registration failed:', err?.message)
+  }
+
   /**
-   * Core enhancement logic: takes text, calls LLM, returns enhanced text.
-   * Includes timeout, input sanitization, and rate limiting.
+   * Open the LLM stream with the cost controls applied: output cap and the lowest
+   * reasoning effort the model offers, resolved through `llm.prepareCall` (the
+   * documented way to read model metadata). Falls back to a plain stream when the
+   * runtime has no prepareCall or rejects the controls.
    */
-  async function enhanceText(text, agent, signal, overrideDetailLevel, taskPlanEnabled, skipRateLimit) {
+  async function openStream(provider, model, base, controls) {
+    const signal = base.signal
+    if (typeof llm.prepareCall === 'function') {
+      try {
+        const prepared = await llm.prepareCall({ provider, model }, signal, (current, info) => {
+          const next = { ...current }
+          if (controls.maxTokens) {
+            const modelCap = info?.defaultMaxTokens
+            next.maxTokens = modelCap && modelCap < controls.maxTokens ? modelCap : controls.maxTokens
+          }
+          const efforts = info?.reasoning?.efforts // ordered from least to greatest effort
+          if (Array.isArray(efforts) && efforts.length > 0 && reasoningSetting !== 'default') {
+            const wanted = reasoningSetting === 'lowest' ? null : efforts.find((e) => e.id === reasoningSetting)
+            next.reasoningEffort = (wanted || efforts[0]).id
+          }
+          if (temperature !== undefined) next.temperature = temperature
+          return next
+        })
+        return prepared.stream({ ...prepared.config, ...base })
+      } catch (err) {
+        /* node:coverage ignore next */ // unreachable defensive guard: signal is always defined here (combined timeout signal)
+        if (signal?.aborted) throw err
+        // Unsupported controls or an adapter without prepareCall: fall back to the plain call.
+      }
+    }
+    return llm.stream({ provider, model, ...base })
+  }
+
+  /**
+   * Core enhancement logic: takes text, calls LLM, returns enhanced text and/or the task plan.
+   * opts: { kind: 'manual' | 'command' | 'auto', skipRateLimit, planOnly, maxTokens, provider, model }
+   * Includes timeout, cancellation, input sanitization, rate limiting and usage tracking.
+   */
+  async function enhanceText(text, agent, signal, overrideDetailLevel, taskPlanEnabled, opts = {}) {
+    /* node:coverage ignore next */ // unreachable defensive guard: every caller passes opts.kind
+    const kind = opts.kind || 'manual'
+    const planOnly = opts.planOnly === true
+    const guarded = kind !== 'auto'
+    const sid = agent?.session?.id || agent?.id
+
     // --- Input sanitization ---
+    /* node:coverage ignore next 4 */ // unreachable defensive guard: callers never pass blank text (HTTP/command/auto all guard before)
     let sanitized = (text || '').trim()
     if (!sanitized) {
       throw new Error('No text provided.')
@@ -348,119 +996,139 @@ export function apply(ctx, config) {
       sanitized = sanitized.slice(0, MAX_PROMPT_LENGTH) + '\n…[truncated — prompt exceeded ' + MAX_PROMPT_LENGTH + ' chars]'
     }
 
-    // --- Rate limiting (skipped for internal auto-generation) ---
-    const now = Date.now()
-    if (!skipRateLimit && now - lastRequestTime < RATE_LIMIT_MS) {
-      const waitSec = Math.ceil((RATE_LIMIT_MS - (now - lastRequestTime)) / 1000)
-      throw new Error(`Rate limited. Wait ${waitSec}s before enhancing again.`)
-    }
-    if (!skipRateLimit) lastRequestTime = now
-
-    // --- Resolve detail level ---
-    const effectiveLevel = overrideDetailLevel || detailLevel
-    const effectiveQuick = effectiveLevel === 'quick'
-    const effectiveSystemPrompt = config.systemPrompt || (effectiveQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT)
-    const effectiveIncludeContext = effectiveQuick ? false : (config.includeContext !== false)
-    const effectiveMaxContext = config.maxContextMessages || (effectiveQuick ? 3 : 10)
-    // Task Plan can be disabled per request (client toggle) — classic behavior.
-    const effectiveTaskPlan = taskPlanEnabled !== false
-
-    // --- Resolve provider and model ---
-    const selection = agent?.model?.current?.()
-    const provider = config.provider || selection?.provider
-    const model = config.model || selection?.model
-
-    if (!provider || !model) {
-      throw new Error('No LLM provider/model configured. Ensure the session has a model selected.')
+    // --- Rate limiting (manual calls only) + one manual call at a time per session ---
+    if (guarded) {
+      const now = Date.now()
+      if (!opts.skipRateLimit && now - lastRequestTime < RATE_LIMIT_MS) {
+        const waitSec = Math.ceil((RATE_LIMIT_MS - (now - lastRequestTime)) / 1000)
+        throw new Error(`Rate limited. Wait ${waitSec}s before enhancing again.`)
+      }
+      if (sid && manualInFlight.has(sid)) {
+        throw new Error('An enhancement is already running for this session.')
+      }
+      if (sid) manualInFlight.add(sid)
     }
 
-    // --- Build messages array ---
-    const messages = []
-
-    messages.push({
-      role: 'system',
-      content: [{ type: 'text', text: effectiveSystemPrompt + (effectiveTaskPlan ? taskListSuffix(effectiveQuick) : '') }],
-    })
-
-    // Build context from session and workspace (skipped in quick mode)
-    if (effectiveIncludeContext && agent) {
-      const contextParts = []
-
-      const workspaceCtx = buildWorkspaceContext(workingDirectory, agent)
-      if (workspaceCtx) {
-        contextParts.push(workspaceCtx)
-      }
-
-      const conversationCtx = buildConversationContext(agent, effectiveMaxContext)
-      if (conversationCtx) {
-        contextParts.push(conversationCtx)
-      }
-
-      if (contextParts.length > 0) {
-        messages.push({
-          role: 'system',
-          content: [{
-            type: 'text',
-            text: `=== CONTEXT FOR ENHANCEMENT ===\nUse this context to make the enhanced prompt SPECIFIC to this project and session. Reference actual paths, files, and details from below.\n\n${contextParts.join('\n\n')}\n=== END CONTEXT ===`,
-          }],
-        })
-      }
-    }
-
-    messages.push({
-      role: 'user',
-      content: [{ type: 'text', text: sanitized }],
-    })
-
-    // --- Stream the LLM response with timeout ---
-    const timeoutController = new AbortController()
-    const timeoutId = setTimeout(() => timeoutController.abort(), LLM_TIMEOUT_MS)
-
-    // Combine external signal with timeout signal
-    const combinedSignal = signal || timeoutController.signal
-
-    let enhanced = ''
     try {
-      for await (const chunk of llm.stream({
-        provider,
-        model,
-        messages,
-        signal: combinedSignal,
-      })) {
-        if (combinedSignal?.aborted) {
-          if (timeoutController.signal.aborted && !signal?.aborted) {
-            throw new Error(`LLM request timed out after ${LLM_TIMEOUT_MS / 1000}s.`)
-          }
-          break
+      // --- Resolve detail level ---
+      const effectiveLevel = overrideDetailLevel || detailLevel
+      const effectiveQuick = effectiveLevel === 'quick'
+      const effectiveSystemPrompt = planOnly
+        ? PLAN_ONLY_SYSTEM_PROMPT
+        : (config.systemPrompt || (effectiveQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT))
+      const effectiveIncludeContext = effectiveQuick ? false : (config.includeContext !== false)
+      const effectiveMaxContext = config.maxContextMessages || (effectiveQuick ? 3 : 10)
+      // Task Plan can be disabled per request (client toggle) — classic behavior.
+      const effectiveTaskPlan = planOnly ? true : taskPlanEnabled !== false
+
+      // --- Resolve provider and model ---
+      const selection = agent?.model?.current?.()
+      const provider = opts.provider || config.provider || selection?.provider
+      const model = opts.model || config.model || selection?.model
+
+      if (!provider || !model) {
+        throw new Error('No LLM provider/model configured. Ensure the session has a model selected.')
+      }
+
+      // --- Build the single system prompt (documented one-shot `system` field) ---
+      let systemText = effectiveSystemPrompt + (effectiveTaskPlan ? taskListSuffix(effectiveQuick, planOnly) : '')
+
+      // Context from the session and workspace (skipped in quick mode)
+      const contextInfo = { workspace: false, messages: 0 }
+      if (effectiveIncludeContext && agent) {
+        const contextParts = []
+
+        const workspaceCtx = buildWorkspaceContext(workingDirectory, agent)
+        if (workspaceCtx) {
+          contextParts.push(workspaceCtx)
+          contextInfo.workspace = true
         }
-        if (chunk.type === 'text-delta' && chunk.text) {
-          enhanced += chunk.text
+
+        const conversation = buildConversationContext(agent, effectiveMaxContext, maxContextChars)
+        if (conversation.text) {
+          contextParts.push(conversation.text)
+          contextInfo.messages = conversation.count
         }
-        if (chunk.type === 'finish') {
-          if (chunk.failure) {
-            throw new Error(chunk.failure.message || chunk.failure.code || 'LLM request failed')
-          }
-          break
+
+        if (contextParts.length > 0) {
+          systemText += `\n\n=== CONTEXT FOR ENHANCEMENT ===\nUse this context to make the result SPECIFIC to this project and session. Reference actual paths, files, and details from below.\n\n${contextParts.join('\n\n')}\n=== END CONTEXT ===`
         }
       }
+
+      const messages = [{ role: 'user', content: [{ type: 'text', text: sanitized }] }]
+
+      // --- Stream the LLM response: timeout + caller cancellation + cost controls ---
+      const timeoutSignal = AbortSignal.timeout(LLM_TIMEOUT_MS)
+      const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+
+      let enhanced = ''
+      let usage = null
+      let truncated = false
+      let started = false
+      const cancelledOrTimedOut = () => {
+        if (signal?.aborted) return new Error('Enhancement cancelled.')
+        if (timeoutSignal.aborted) return new Error(`LLM request timed out after ${LLM_TIMEOUT_MS / 1000}s.`)
+        return null
+      }
+      try {
+        const stream = await openStream(provider, model, { messages, system: systemText, signal: combined }, {
+          maxTokens: opts.maxTokens || maxOutputTokens,
+        })
+        started = true
+        for await (const chunk of stream) {
+          if (combined.aborted) break
+          if (chunk.type === 'text-delta' && chunk.text) {
+            enhanced += chunk.text
+          }
+          if (chunk.type === 'usage' && chunk.usage) {
+            usage = chunk.usage
+          }
+          if (chunk.type === 'finish') {
+            // DSH 44: `{ type: 'finish', reason: { kind, failure? } }`; older builds put `failure` on the chunk.
+            const reason = chunk.reason
+            const failure = chunk.failure || reason?.failure
+            if (failure && reason?.kind !== 'aborted') {
+              throw new Error(failure.message || failure.code || 'LLM request failed')
+            }
+            if (reason?.kind === 'aborted' && !combined.aborted) {
+              throw new Error(failure?.message || 'LLM request aborted')
+            }
+            if (reason?.kind === 'max-tokens') truncated = true
+            break
+          }
+        }
+      } catch (err) {
+        // Tokens were probably spent even though the call did not complete: count the call.
+        if (started) addUsage(sid, usage, kind)
+        throw cancelledOrTimedOut() || err
+      }
+      const stopped = cancelledOrTimedOut()
+      if (stopped) {
+        addUsage(sid, usage, kind)
+        throw stopped
+      }
+
+      addUsage(sid, usage, kind)
+
+      const raw = enhanced.trim()
+      if (!raw) {
+        throw new Error('The model returned an empty response.')
+      }
+
+      // --- Parse and strip the <task_list> block (graceful fallback) ---
+      const parsedResult = effectiveTaskPlan ? parseTaskList(raw) : { text: raw, tasks: [] }
+      const cleanText = planOnly ? '' : parsedResult.text
+      const tasks = parsedResult.tasks
+      if (!planOnly && !cleanText) throw new Error('The model returned only a task list and no prompt text.')
+
+      // Append the live-tracking instruction only when we actually have tasks.
+      const finalText = tasks.length > 0 && !planOnly ? cleanText + taskManagementSection(tasks) : cleanText
+
+      if (guarded && !opts.skipRateLimit) lastRequestTime = Date.now() // limit counts from the last success
+      return { text: finalText, tasks, plainText: cleanText, context: contextInfo, usage, truncated }
     } finally {
-      clearTimeout(timeoutId)
+      if (guarded && sid) manualInFlight.delete(sid)
     }
-
-    const raw = enhanced.trim()
-    if (!raw) {
-      throw new Error('The model returned an empty response.')
-    }
-
-    // --- Parse and strip the <task_list> block (graceful fallback) ---
-    const parsedResult = effectiveTaskPlan ? parseTaskList(raw) : { text: raw, tasks: [] }
-    const cleanText = parsedResult.text
-    const tasks = parsedResult.tasks
-
-    // Append the live-tracking instruction only when we actually have tasks.
-    const finalText = tasks.length > 0 ? cleanText + taskManagementSection(tasks) : cleanText
-
-    return { text: finalText, tasks, plainText: cleanText }
   }
 
   // --- Register the /enhance slash command ---
@@ -479,7 +1147,7 @@ export function apply(ctx, config) {
       }
 
       try {
-        const result = await enhanceText(text, agent, signal)
+        const result = await enhanceText(text, agent, signal, undefined, undefined, { kind: 'command' })
         return { kind: 'success', text: result.text }
       } catch (err) {
         return {
@@ -496,14 +1164,17 @@ export function apply(ctx, config) {
     disposeRoute = webServer.register({
       kind: 'exact',
       path: '/plugin/enhance-prompt',
-      handler: async (req, res) => {
+      handler: async (req, res, peer) => {
         try {
-          // --- CORS headers ---
-          res.setHeader('Access-Control-Allow-Origin', '*')
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
-          res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+          // Same-origin GUI route (route `auth` defaults to `required`): no CORS headers.
+          // Owner-only: an authenticated Peer with any other principal kind is refused (fail closed).
+          if (peer && peer.principal?.kind !== 'owner') {
+            res.writeHead(403, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Forbidden' }))
+            return
+          }
 
-          // Handle CORS preflight
+          // Preflight (same-origin clients never send it; answered for tooling)
           if (req.method === 'OPTIONS') {
             res.writeHead(204)
             res.end()
@@ -514,20 +1185,34 @@ export function apply(ctx, config) {
           if (req.method === 'GET') {
             const url = new URL(req.url || '/', 'http://localhost')
             const sid = url.searchParams.get('session')
+            const since = url.searchParams.get('since')
             // STRICT per-session isolation: never leak another session's plan.
+            if (sid) reconcileFromLog(sid)
             const state = sid ? todoState.get(sid) : undefined
+            const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-            res.end(JSON.stringify(state
-              ? {
-                  planId: state.planId,
-                  rev: state.rev,
-                  mode: state.mode,
-                  tasks: state.tasks || [],
-                  todos: state.todos || null,
-                  source: state.source || 'plan',
-                  updatedAt: state.updatedAt,
-                }
-              : { planId: null, tasks: [], todos: null }))
+            if (!hasTree) {
+              res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode }))
+              return
+            }
+            const stamp = treeStamp(sid)
+            if (since && since === stamp) {
+              res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode }))
+              return
+            }
+            res.end(JSON.stringify({
+              planId: state?.planId || 'tree',
+              rev: state?.rev || 0,
+              mode: state?.mode || detailLevel,
+              tasks: state?.tasks || [],
+              todos: state?.todos ?? null,
+              source: state?.source || 'plan',
+              updatedAt: state?.updatedAt || 0,
+              stamp,
+              rows: composeRows(sid),
+              usage: usageStats.get(sid) || null,
+              panel: panelMode,
+            }))
             return
           }
 
@@ -535,29 +1220,43 @@ export function apply(ctx, config) {
           if (req.method === 'DELETE') {
             const url = new URL(req.url || '/', 'http://localhost')
             const sid = url.searchParams.get('session')
-            const cleared = sid ? todoState.delete(sid) : false
-            saveState()
-            // Best-effort: stop the agent's running work for this session.
-            try {
-              const agent = sid ? agents.get(sid) : null
-              const stopFn = agent?.stop || agent?.interrupt
-              if (typeof stopFn === 'function') {
-                stopFn.call(agent, 'Task Plan cancelled by user')
+            const descendants = sid ? descendantsOf(sid) : []
+            let cleared = false
+            if (sid) {
+              cleared = todoState.delete(sid)
+              forget(sid)
+              for (const child of descendants) {
+                todoState.delete(child)
+                subagentLinks.delete(child)
+                forget(child)
               }
-            } catch { /* ignore — stopping is best-effort */ }
+              linksVersion++
+              reconciled.add(sid) // never resurrect a cleared list from the session log
+            }
+            saveState()
+            // Best-effort: stop the agent (agent.cancel) and its subagents.
+            if (sid) cancelSessionWork(sid, descendants)
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ cleared }))
+            res.end(JSON.stringify({ cleared, descendants: descendants.length }))
             return
           }
 
           // --- PATCH: client reports the Task Plan toggle preference per session ---
           if (req.method === 'PATCH') {
             let body = ''
-            for await (const chunk of req) body += chunk
+            for await (const chunk of req) {
+              body += chunk
+              if (body.length > MAX_BODY_SIZE) {
+                res.writeHead(413, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ error: `Request body too large (max ${MAX_BODY_SIZE / 1024} KB)` }))
+                return
+              }
+            }
             try {
               const parsedCfg = JSON.parse(body || '{}')
-              if (parsedCfg.sessionId) {
+              if (parsedCfg && typeof parsedCfg.sessionId === 'string' && parsedCfg.sessionId) {
                 taskPlanPrefs.set(parsedCfg.sessionId, parsedCfg.taskPlan === true)
+                if (taskPlanPrefs.size > MAX_PREFS) taskPlanPrefs.delete(taskPlanPrefs.keys().next().value)
                 saveState()
               }
               res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -614,7 +1313,12 @@ export function apply(ctx, config) {
             return
           }
 
-          const text = (parsed.text || '').trim()
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Body must be a JSON object' }))
+            return
+          }
+          const text = (typeof parsed.text === 'string' ? parsed.text : '').trim()
           if (!text) {
             res.writeHead(400, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ error: 'No text provided' }))
@@ -645,7 +1349,16 @@ export function apply(ctx, config) {
             return
           }
 
-          const result = await enhanceText(text, agent, undefined, requestDetailLevel, taskPlanEnabled)
+          // The client aborts the fetch when the user cancels: stop the LLM call too (no tokens burned after cancel).
+          const abortCtl = new AbortController()
+          const onClose = () => { if (!res.writableEnded) abortCtl.abort() }
+          if (typeof res.on === 'function') res.on('close', onClose)
+          let result
+          try {
+            result = await enhanceText(text, agent, abortCtl.signal, requestDetailLevel, taskPlanEnabled, { kind: 'manual' })
+          } finally {
+            if (typeof res.off === 'function') res.off('close', onClose)
+          }
           const effectiveMode = requestDetailLevel || detailLevel
 
           // --- Store the generated Task Plan for live tracking ---
@@ -654,24 +1367,9 @@ export function apply(ctx, config) {
           // already tracked live are kept (with their status); only the
           // model's own todo_write updates can remove tasks.
           const sid = agent?.session?.id || sessionId
-          const rev = Date.now()
+          let rev = null
           if (taskPlanEnabled && sid && result.tasks.length > 0) {
-            const prev = todoState.get(sid)
-            const mergedTasks = mergeTaskLists(prev?.tasks, result.tasks)
-            const mergedTodos = prev?.todos
-              ? mergeLiveTodos(prev.todos, result.tasks)
-              : null
-            todoState.set(sid, {
-              planId: prev?.planId || rev,
-              rev,
-              mode: effectiveMode,
-              tasks: mergedTasks,
-              todos: mergedTodos,
-              source: mergedTodos ? 'live' : 'plan',
-              updatedAt: rev,
-            })
-            pruneTodoState()
-            saveState()
+            rev = storePlan(sid, result.tasks, effectiveMode, { instructed: true })
           }
 
           if (!res.headersSent) {
@@ -682,7 +1380,11 @@ export function apply(ctx, config) {
             tasks: result.tasks,
             mode: effectiveMode,
             taskPlan: taskPlanEnabled,
-            rev: taskPlanEnabled && sid && result.tasks.length > 0 ? rev : null,
+            rev,
+            context: result.context,
+            usage: result.usage || null,
+            usageTotals: usageStats.get(sid) || null,
+            truncated: result.truncated === true,
           }))
         } catch (err) {
           if (!res.headersSent) {
@@ -701,30 +1403,45 @@ export function apply(ctx, config) {
     disposeRoute()
     disposeEventListener()
     disposeErrorListener()
+    disposeSubagentListener()
+    disposeContext()
     if (saveTimer) clearTimeout(saveTimer)
     writeStateNow() // final flush before unload
     todoState.clear()
+    subagentLinks.clear()
   }
-}
-
-/** Whether a `tool/call` event data records a failure (shapes hosts use). */
-function toolCallFailed(d) {
-  if (!d || typeof d !== 'object') return false
-  if (d.isError === true) return true
-  if (d.error !== undefined && d.error !== null && d.error !== false) return true
-  if (d.status === 'error') return true
-  const result = d.result
-  if (result && typeof result === 'object' && result.error !== undefined && result.error !== null && result.error !== false) return true
-  return false
 }
 
 /** Normalize task content for dedup/matching. */
 function normContent(s) {
-  return String(s || '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, ' ').trim()
+  return String(s || '').toLowerCase().replace(/[^a-z0-9À-￿]+/g, ' ').trim()
+}
+
+/**
+ * Similarity in [0, 1] between two task descriptions: 1 for equal text, 0.75-1
+ * when one contains the other (long enough to be meaningful), else the Jaccard
+ * index of their word sets.
+ */
+function similarity(a, b) {
+  const na = normContent(a)
+  const nb = normContent(b)
+  if (!na || !nb) return 0
+  if (na === nb) return 1
+  const shorter = Math.min(na.length, nb.length)
+  if (shorter >= 8 && (na.includes(nb) || nb.includes(na))) {
+    return 0.75 + 0.25 * (shorter / Math.max(na.length, nb.length))
+  }
+  const A = new Set(na.split(' ').filter((w) => w.length > 1))
+  const B = new Set(nb.split(' ').filter((w) => w.length > 1))
+  if (!A.size || !B.size) return 0
+  let inter = 0
+  for (const w of A) if (B.has(w)) inter++
+  return inter / (A.size + B.size - inter)
 }
 
 /** Extract plain text from a user/message session event. */
 function extractUserText(event) {
+  /* node:coverage ignore next */ // unreachable defensive guard: session events are always objects
   const data = event?.data || event || {}
   const content = data.content
   if (typeof content === 'string') return content.trim()
@@ -741,75 +1458,143 @@ function extractUserText(event) {
 /**
  * Merge a freshly generated task list into the session's existing plan.
  * Existing tasks keep their id/weight/deps; only NEW content is appended.
+ * Colliding ids are renamed AND the incoming `dependsOn` are remapped to the
+ * final ids (a duplicate of an existing task maps to that task).
  */
 function mergeTaskLists(existing, incoming) {
   const merged = Array.isArray(existing) ? existing.slice() : []
-  const seen = new Set(merged.map((t) => normContent(t.content)))
-  let extra = merged.length
+  const byKey = new Map()
+  const usedIds = new Set()
+  for (const t of merged) {
+    byKey.set(normContent(t.content), t)
+    usedIds.add(t.id)
+  }
+  const idMap = new Map() // incoming id -> final id
+  const fresh = []
+  let counter = merged.length
+  /* node:coverage ignore next */ // unreachable defensive guard: callers always pass an array
   for (const t of incoming || []) {
     const key = normContent(t.content)
-    if (!key || seen.has(key)) continue
-    seen.add(key)
-    extra++
-    merged.push({ ...t, id: t.id && !merged.some((m) => m.id === t.id) ? t.id : 'T' + extra })
+    /* node:coverage ignore next */ // unreachable defensive guard: parseTaskList never emits empty-content tasks
+    if (!key) continue
+    const dup = byKey.get(key)
+    if (dup) { if (t.id) idMap.set(t.id, dup.id); continue }
+    let id = t.id
+    if (!id || usedIds.has(id)) {
+      do { counter++; id = 'T' + counter } while (usedIds.has(id))
+    }
+    usedIds.add(id)
+    if (t.id) idMap.set(t.id, id)
+    const entry = { ...t, id }
+    byKey.set(key, entry)
+    fresh.push([entry, t.dependsOn])
   }
-  return merged.slice(-40)
+  for (const [entry, deps] of fresh) {
+    /* node:coverage ignore next 3 */ // unreachable defensive guard: dependsOn is already sanitized (forward-only, unique) by parseTaskList
+    entry.dependsOn = (Array.isArray(deps) ? deps : [])
+      .map((d) => idMap.get(d))
+      .filter((d, i, arr) => d && d !== entry.id && arr.indexOf(d) === i)
+    merged.push(entry)
+  }
+  const kept = merged.slice(-MAX_TASKS)
+  if (kept.length !== merged.length) {
+    const ids = new Set(kept.map((t) => t.id))
+    for (const t of kept) {
+      if (Array.isArray(t.dependsOn)) t.dependsOn = t.dependsOn.filter((d) => ids.has(d))
+    }
+  }
+  return kept
 }
 
 /**
  * Append new plan tasks (not already present) as pending items to the live
  * todo list, so an in-flight plan accumulates instead of being replaced.
  * The model's next todo_write remains authoritative and may prune them.
+ * `planTasks` = the merged plan (used to link each new todo to its planned task).
  */
-function mergeLiveTodos(todos, incoming) {
+function mergeLiveTodos(todos, incoming, planTasks) {
+  /* node:coverage ignore next */ // unreachable defensive guard: callers always pass an array
   const merged = (todos || []).slice()
   const seen = new Set(merged.map((t) => normContent(t.content)))
+  /* node:coverage ignore next */ // unreachable defensive guard: callers always pass an array
+  const planByKey = new Map((planTasks || []).map((p) => [normContent(p.content), p]))
   let n = merged.length
+  /* node:coverage ignore next */ // unreachable defensive guard: callers always pass an array
   for (const t of incoming || []) {
     const key = normContent(t.content)
     if (!key || seen.has(key)) continue
     // Also skip when an existing todo contains / is contained by the new task.
     let dup = false
     for (const s of seen) {
-      if (s.includes(key) || key.includes(s)) { dup = true; break }
+      if (Math.min(s.length, key.length) >= 8 && (s.includes(key) || key.includes(s))) { dup = true; break }
+      /* node:coverage ignore next */ // unreachable defensive guard: identical keys are filtered by seen.has(key) above
+      if (s === key) { dup = true; break }
     }
     if (dup) continue
     seen.add(key)
     n++
-    merged.push({ id: 'P' + n, content: t.content, status: 'pending' })
+    const item = { id: 'P' + n, content: t.content, status: 'pending' }
+    const planned = planByKey.get(key)
+    if (planned) item.planTaskId = planned.id
+    merged.push(item)
   }
-  return merged.slice(-60)
+  return merged.slice(-MAX_TASKS)
 }
 
 /**
  * Parse and strip the <task_list> block from the raw LLM output.
  * Graceful fallback: no tags or malformed JSON -> enhanced text only, no tasks.
- * @returns {{ text: string, tasks: Array<{id: string, content: string, weight: number, dependsOn: string[], status: string}> }}
+ * Duplicate contents are dropped (todo_write rejects duplicates) and `dependsOn`
+ * keeps only EARLIER, existing tasks (no cycles, no dangling ids).
+ * @returns {{ text: string, tasks: Array<{id: string, content: string, weight: number, estimate: number|null, dependsOn: string[], status: string}> }}
  */
 function parseTaskList(raw) {
-  const match = raw.match(/<task_list>([\s\S]*?)<\/task_list>/i)
-  if (!match) return { text: raw, tasks: [] }
-  const text = (raw.slice(0, match.index) + raw.slice(match.index + match[0].length)).trim()
+  const re = /<task_list>([\s\S]*?)<\/task_list>/gi
+  const blocks = [...raw.matchAll(re)]
+  // Strip EVERY block (a model may repeat it), then any dangling half block left by a token cap.
+  let text = raw.replace(re, '')
+  const open = text.search(/<task_list>/i)
+  if (open >= 0) text = text.slice(0, open)
+  text = text.replace(/<\/task_list>/gi, '').trim() // stray closing tag
+  if (blocks.length === 0) return { text, tasks: [] }
   let tasks = []
-  try {
-    const parsed = JSON.parse(match[1].trim())
-    if (parsed && Array.isArray(parsed.tasks)) {
-      tasks = parsed.tasks
-        .filter((t) => t && typeof t.content === 'string' && t.content.trim())
-        .slice(0, 30)
-        .map((t, i) => ({
-          id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : 'T' + (i + 1),
-          content: t.content.trim().slice(0, 300),
-          weight: Number.isFinite(t.weight) ? Math.min(5, Math.max(1, Math.round(t.weight))) : 1,
-          estimate: Number.isFinite(t.estimate) ? Math.min(480, Math.max(1, Math.round(t.estimate))) : null,
-          dependsOn: Array.isArray(t.dependsOn)
-            ? t.dependsOn.filter((d) => typeof d === 'string').slice(0, 5)
-            : [],
-          status: 'pending',
-        }))
+  for (const block of blocks) { // first block whose JSON holds a tasks array wins
+    let parsed
+    try { parsed = JSON.parse(block[1].trim()) } catch { continue }
+    if (!parsed || !Array.isArray(parsed.tasks)) continue
+    const seenKeys = new Map() // normalized content -> surviving id
+    const idMap = new Map()    // original id -> surviving id
+    const kept = []
+    for (const t of parsed.tasks) {
+      if (!t || typeof t.content !== 'string' || !t.content.trim()) continue
+      const content = t.content.replace(/<\/?task_list>/gi, '').trim().slice(0, 300) // task text never carries the protocol tags
+      const key = normContent(content)
+      if (!key) continue
+      const origId = typeof t.id === 'string' && t.id.trim() ? t.id.trim() : null
+      if (seenKeys.has(key)) { if (origId) idMap.set(origId, seenKeys.get(key)); continue }
+      if (kept.length >= MAX_GENERATED_TASKS) break
+      let id = origId && !kept.some((k) => k.id === origId) ? origId : 'T' + (kept.length + 1)
+      while (kept.some((k) => k.id === id)) id = id + '_'
+      seenKeys.set(key, id)
+      if (origId) idMap.set(origId, id)
+      kept.push({
+        id,
+        content,
+        weight: Number.isFinite(t.weight) ? Math.min(5, Math.max(1, Math.round(t.weight))) : 1,
+        estimate: Number.isFinite(t.estimate) ? Math.min(480, Math.max(1, Math.round(t.estimate))) : null,
+        dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.filter((d) => typeof d === 'string') : [],
+        status: 'pending',
+      })
     }
-  } catch {
-    // Malformed JSON: strip the block anyway (keep the prompt clean), no tasks.
+    const position = new Map(kept.map((k, i) => [k.id, i]))
+    tasks = kept.map((k, i) => {
+      k.dependsOn = k.dependsOn
+        .map((d) => idMap.get(d) || d)
+        .filter((d, j, arr) => position.has(d) && position.get(d) < i && arr.indexOf(d) === j)
+        .slice(0, 5)
+      return k
+    })
+    break
   }
   return { text, tasks }
 }
@@ -832,7 +1617,7 @@ function buildWorkspaceContext(workingDirectory, agent) {
       }
     }
 
-    // Session metadata
+    // Session metadata (SessionHeader carries the creation cwd)
     if (session?.header) {
       if (session.header.cwd) {
         parts.push(`Session workspace: ${session.header.cwd}`)
@@ -846,66 +1631,83 @@ function buildWorkspaceContext(workingDirectory, agent) {
   }
 }
 
+let warnedNoConversationApi = false
+
+/** Text of a derived message / event payload (ContentBlock[] or string). */
+function messageText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let text = ''
+  for (const block of content) {
+    if (block && block.type === 'text' && block.text) text += block.text
+  }
+  return text
+}
+
 /**
- * Extract recent user/assistant messages from the agent's session
- * to provide conversation context for the enhancement.
+ * Recent user/assistant messages for the enhancement context, within a character
+ * budget. Uses the documented Session API: `deriveMessages()` (the model-visible
+ * history) with `snapshotEvents()` as fallback. Injected context (non-'user'
+ * sources) is skipped. User messages keep up to 600 chars; assistant messages 300
+ * (600 for the latest one). Oldest entries are dropped first when `maxChars` is
+ * exceeded (0 = unlimited).
+ * @returns {{ text: string, count: number }}
  */
-function buildConversationContext(agent, maxMessages) {
+function buildConversationContext(agent, maxMessages, maxChars) {
   try {
     const session = agent?.session
-    if (!session) return ''
+    if (!session) return { text: '', count: 0 }
 
-    // Try multiple ways to access session events
-    let events = null
-    if (session.events && Array.isArray(session.events)) {
-      events = session.events
-    } else if (session.log && Array.isArray(session.log)) {
-      events = session.log
-    } else if (typeof session.readEvents === 'function') {
-      events = session.readEvents()
-    }
-
-    if (!events || !events.length) return ''
-
-    const parts = []
-    let count = 0
-
-    // Iterate from the end (most recent) backwards
-    for (let i = events.length - 1; i >= 0 && count < maxMessages; i--) {
-      const event = events[i]
-      if (!event) continue
-
-      // Handle different event structures
-      const type = event.type || event.event?.type || ''
-      const data = event.data || event.event?.data || event
-
-      if (type === 'user/message' || type === 'assistant/message') {
-        const content = data?.content
-        if (!content) continue
-
-        let text = ''
-        if (Array.isArray(content)) {
-          for (const block of content) {
-            if (block && block.type === 'text' && block.text) {
-              text += block.text
-            }
-          }
-        } else if (typeof content === 'string') {
-          text = content
+    // [{ role: 'User'|'Assistant', text }] in chronological order
+    let entries = null
+    if (typeof session.deriveMessages === 'function') {
+      entries = []
+      for (const m of session.deriveMessages()) {
+        if (!m) continue
+        if (m.role === 'user') {
+          const kind = m.source?.kind
+          if (kind && kind !== 'user') continue
+          entries.push({ role: 'User', text: messageText(m.content) })
+        } else if (m.role === 'assistant') {
+          entries.push({ role: 'Assistant', text: messageText(m.content) })
         }
-
-        if (text.trim()) {
-          const role = type === 'user/message' ? 'User' : 'Assistant'
-          const truncated = text.length > 800 ? text.slice(0, 800) + '…' : text
-          parts.unshift(`[${role}]: ${truncated}`)
-          count++
+      }
+    } else if (typeof session.snapshotEvents === 'function') {
+      entries = []
+      for (const e of session.snapshotEvents()) {
+        if (e?.type === 'user/message') {
+          const kind = e.data?.source?.kind
+          if (kind && kind !== 'user') continue
+          entries.push({ role: 'User', text: messageText(e.data?.content) })
+        } else if (e?.type === 'assistant/message') {
+          entries.push({ role: 'Assistant', text: messageText(e.data?.message?.content ?? e.data?.content) })
         }
       }
     }
 
-    if (parts.length === 0) return ''
-    return `## Recent Conversation\n${parts.join('\n\n')}`
+    if (!entries) {
+      if (!warnedNoConversationApi) {
+        warnedNoConversationApi = true
+        console.warn('[enhance-prompt] session.deriveMessages()/snapshotEvents() unavailable: Deep mode runs without conversation context')
+      }
+      return { text: '', count: 0 }
+    }
+
+    const picked = entries.filter((e) => e.text.trim()).slice(-maxMessages)
+    if (picked.length === 0) return { text: '', count: 0 }
+    let lastAssistant = -1
+    picked.forEach((e, i) => { if (e.role === 'Assistant') lastAssistant = i })
+    let parts = picked.map((e, i) => {
+      const limit = e.role === 'User' || i === lastAssistant ? 600 : 300
+      const t = e.text.trim()
+      return `[${e.role}]: ${t.length > limit ? t.slice(0, limit) + '…' : t}`
+    })
+    if (maxChars > 0) {
+      let total = parts.reduce((n, p) => n + p.length, 0)
+      while (parts.length > 1 && total > maxChars) { total -= parts[0].length; parts = parts.slice(1) }
+    }
+    return { text: `## Recent Conversation\n${parts.join('\n\n')}`, count: parts.length }
   } catch {
-    return ''
+    return { text: '', count: 0 }
   }
 }
