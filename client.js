@@ -467,11 +467,11 @@ window.__ModuleLoader__.load({
             return ReactDOM.createPortal(panel, document.body);
           }
           if (isSide) return panel;
-          // Bottom layout: own row below the composer info row, width measured
-          // live from the prompt input card (follows any screen size).
+          // Bottom layout: own row below the composer info row. Width = 90% of
+          // the prompt input card (5% inset each side), measured live.
           return h('div', {
             style: {
-              width: cardWidth ? cardWidth + 'px' : '100%',
+              width: cardWidth ? Math.round(cardWidth * 0.9) + 'px' : '90%',
               margin: '6px auto 2px',
               order: 99,
               display: 'flex',
