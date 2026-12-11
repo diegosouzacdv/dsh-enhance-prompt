@@ -185,7 +185,7 @@ test('smart filter skips short, confirmations, commands, active plans and stacke
   const n0 = h.llmCalls.length
   const send = async (t) => { fakeNow += 6000; userMsg(h, 's1', t); await sleep(25) }
   await send('sim, pode fazer')                                  // short
-  await send('ok, continue com o que você estava fazendo agora mesmo, obrigado') // confirmation (<90 chars)
+  await send('ok, pode continuar com o que estava fazendo')       // confirmation (<= 8 words)
   await send('/enhance something that looks like a long slash command line')    // command
   assert.equal(h.llmCalls.length, n0)
   todoWrite(h, 's1', [T('Working', 'in_progress')])
@@ -533,4 +533,110 @@ test('persistence round-trips plans, subagent links and usage', async () => {
   const g = (await h2.get('root')).json
   assert.deepEqual(g.rows.map((r) => [r.content, r.depth]), [['Build', 0], ['Kid', 1]])
   assert.equal(g.usage.inputTokens, 10)
+})
+
+test('a long instruction that merely starts with "ok" is not treated as a confirmation', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000; userMsg(h, 's1', 'ok, vamos implementar o endpoint de login com JWT e testes de integração completos'); await sleep(40)
+  assert.equal(h.llmCalls.length, 1)
+})
+
+test('⌫ clear is not resurrected from the session log on the next poll', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('From log', 'in_progress')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  assert.equal((await h.get('root')).json.rows.length, 1)          // reconciled from the log
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  assert.equal((await h.get('root')).json.planId, null)            // stays cleared
+  todoWrite(h, 'root', [T('New work', 'in_progress')])             // a new model write still shows
+  assert.deepEqual((await h.get('root')).json.rows.map((r) => r.content), ['New work'])
+})
+
+test('a plan appended after the first plan finished still reaches the model (dueTasks)', async () => {
+  const PLAN2 = '<task_list>{"tasks":[{"id":"T1","content":"Add pagination to the list","weight":2,"dependsOn":[]},{"id":"T2","content":"Document the new endpoint","weight":1,"dependsOn":["T1"]}]}</task_list>'
+  let n = 0
+  const h = harness({ stream: () => (async function* () { yield { type: 'text-delta', text: n++ === 0 ? PLAN : PLAN2 }; yield { type: 'finish', reason: { kind: 'stop' } } })() })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000; userMsg(h, 's1', LONG); await sleep(40)
+  assert.match(h.getContext().text({ agent: { session: { id: 's1' } } }), /Create the schema/)
+  todoWrite(h, 's1', [T('Create the schema', 'completed'), T('Write the routes', 'completed')])   // first plan done
+  assert.equal(h.getContext().text({ agent: { session: { id: 's1' } } }), '')
+  fakeNow += 6000; userMsg(h, 's1', LONG + ' and then paginate the results'); await sleep(40)
+  const text = h.getContext().text({ agent: { session: { id: 's1' } } })
+  assert.match(text, /Add pagination to the list/)
+  assert.match(text, /Document the new endpoint/)
+  assert.doesNotMatch(text, /Create the schema/)
+})
+
+test('DSH 44 finish chunk: the failure in reason.failure is reported (not "empty response")', async () => {
+  const h = harness({ stream: () => (async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', message: '401 invalid api key' } } } })() })
+  h.addAgent('s1')
+  const r = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(r.status, 500)
+  assert.equal(r.json.error, '401 invalid api key')
+  assert.equal((await h.get('s1')).json.usage.calls, 1)          // the call is counted even though it failed
+  // legacy shape (failure on the chunk) still works
+  const h2 = harness({ stream: () => (async function* () { yield { type: 'finish', failure: { message: 'legacy failure' } } })() })
+  h2.addAgent('s1')
+  assert.equal((await h2.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })).json.error, 'legacy failure')
+})
+
+test('max-tokens: truncation is flagged and a dangling <task_list> never leaks into the prompt', async () => {
+  const cut = 'Enhanced prompt text.\n<task_list>{"tasks":[{"id":"T1","content":"Create the sch'
+  const h = harness({ stream: () => (async function* () { yield { type: 'text-delta', text: cut }; yield { type: 'finish', reason: { kind: 'max-tokens' } } })() })
+  h.addAgent('s1')
+  const r = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.truncated, true)
+  assert.equal(r.json.enhanced, 'Enhanced prompt text.')
+  assert.doesNotMatch(r.json.enhanced, /task_list/)
+  assert.deepEqual(r.json.tasks, [])
+})
+
+test('auto-injected Debug items do not block auto plans; a stale unstarted plan does not either', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  todoWrite(h, 's1', [T('Work', 'completed')])
+  h.sessionEvent('s1', 'tool/call', { callId: 'c1', name: 'edit_file', arguments: '{}' })
+  h.sessionEvent('s1', 'tool/result', { message: { toolCallId: 'c1', isError: true }, error: { name: 'ToolArgsError', code: 'INVALID_ARGS' } })
+  const n0 = h.llmCalls.length
+  fakeNow += 6000; userMsg(h, 's1', LONG); await sleep(40)       // only a pending auto Debug task remains
+  assert.equal(h.llmCalls.length, n0 + 1)
+
+  const h2 = harness()
+  h2.addAgent('s1')
+  await h2.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  await h2.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' }) // plan pending, never started
+  const m0 = h2.llmCalls.length
+  fakeNow += 6000; userMsg(h2, 's1', LONG); await sleep(40)
+  assert.equal(h2.llmCalls.length, m0)                            // fresh pending plan: skipped
+  fakeNow += 31 * 60 * 1000; userMsg(h2, 's1', LONG + ' again later'); await sleep(40)
+  assert.equal(h2.llmCalls.length, m0 + 1)                        // 30 min later: allowed
+})
+
+test('usage changes bump the stamp (the ⚡ counter never goes stale behind `unchanged`)', async () => {
+  const h = harness({ stream: () => (async function* () { yield { type: 'text-delta', text: PLAN }; yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 5 } }; yield { type: 'finish', reason: { kind: 'stop' } } })() })
+  h.addAgent('s1')
+  todoWrite(h, 's1', [T('A', 'in_progress')])
+  const first = (await h.get('s1')).json
+  await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  const next = (await h.get('s1', '&since=' + encodeURIComponent(first.stamp))).json
+  assert.equal(next.unchanged, undefined)
+  assert.equal(next.usage.calls, 1)
+})
+
+test('malformed bodies are rejected with 400/413, never a confusing 500', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  for (const body of ['null', '[]', '5', '{"text":5}', '{"text":""}']) {
+    const r = await h.http('POST', '/plugin/enhance-prompt', body)
+    assert.equal(r.status, 400, body)
+  }
+  const big = await h.http('PATCH', '/plugin/enhance-prompt', JSON.stringify({ sessionId: 's1', pad: 'x'.repeat(120 * 1024) }))
+  assert.equal(big.status, 413)
+  assert.equal((await h.http('PATCH', '/plugin/enhance-prompt', JSON.stringify({ sessionId: 5, taskPlan: true }))).status, 200)
 })

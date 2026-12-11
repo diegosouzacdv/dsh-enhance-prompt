@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — DeepSeek Harness Plugin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.2-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -96,7 +96,8 @@ model calls todo_write ──> tool/call event (instant mirror)
 
 State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
-- Debounced (500 ms) **atomic writes** (tmp file + rename), final flush on plugin unload
+- **Atomic writes** (per-process tmp file + rename); the model's `todo/write` and every stored plan are flushed **immediately**, so a hard kill never loses them. Other changes (usage counters, toggle preferences) are debounced (500 ms) and flushed on plugin unload
+- The profile directory is created when missing; several instances (even separate processes) on one profile **merge** on save under a lock file (`enhance-prompt-state.json.lock`, stale locks are taken over after 5 s): the newer entry wins and ids cleared on purpose stay gone
 - Versioned schema (`version: 1`); unreadable/corrupt files start fresh instead of crashing
 - 7-day retention (applied when the file is loaded), pruned to the 200 most recent top-level sessions (subagent sessions leave with their root)
 - Stores plans, live statuses and the per-session toggle preference; the auto-plan cooldown is in memory only
@@ -321,7 +322,9 @@ enhance-prompt/
 ├── LICENSE               # MIT
 ├── icon.svg              # Plugin icon
 ├── test/
-│   └── host.test.mjs     # Host tests against a fake Cordis context (node --test)
+│   ├── host.test.mjs     # Host scenario tests against a fake Cordis context
+│   ├── coverage.test.mjs # Host branch/limit/failure tests (100% of index.js)
+│   └── client.test.mjs   # Client tests: client.js in a vm with a mini React (100% of client.js)
 ├── locale/
 │   ├── en.json           # English metadata
 │   └── pt.json           # Portuguese metadata
@@ -338,7 +341,7 @@ enhance-prompt/
 - Event listeners (`ctx.on`):
   - `session/event` → `tool/call` (todo_write mirror + failed-call detection), `todo/write` (authoritative snapshot), `user/message` (auto plan)
   - `agent/error` → auto Debug task injection
-- Durable state: `todoState` + `taskPlanPrefs` Maps, debounced atomic JSON persistence in the profile directory
+- Durable state: `todoState` + `taskPlanPrefs` Maps, atomic JSON persistence in the profile directory (immediate flush for todo/write and plans, debounced for the rest, merge-on-save across instances)
 
 ### Client (`client.js`)
 
@@ -358,6 +361,7 @@ enhance-prompt/
 | "No active session found" | Open a workspace/session first |
 | "Rate limited" | Wait 3 s after the last *successful* manual enhancement (global limit; auto plans bypass it). Shown as an error message, HTTP 500 |
 | "An enhancement is already running for this session" | One manual enhancement per session at a time; cancel the running one (✨ again) or wait |
+| "Resposta cortada pelo limite de saída" (red hint after ✨) | The reply hit `maxOutputTokens`; raise it (the dangling `<task_list>` is already removed from your prompt) |
 | Auto plans use too many tokens | Set `autoPlan: off`, or `autoPlanModel` to a cheaper model; check the `⚡` counter in the panel header |
 | ✨ asks to confirm about references | The editor's `@` chips become plain text when the enhanced prompt replaces the draft |
 | Panel stays on `PLAN` after an auto plan | Expected until the model first calls `todo_write`: it receives the instructions as dynamic context, but may choose not to track a trivial request |
@@ -377,8 +381,10 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 # After editing index.js (Host): restart the app (ESM cache)
 # After editing client.js (Client): F5
 
-# Host tests (fake Cordis context, no DSH needed)
-node --test test/host.test.mjs
+# Host + client tests (fake Cordis context / fake DOM, no DSH needed)
+npm test
+# Same, with the coverage table (index.js and client.js are at 100%)
+npm run coverage
 ```
 
 ## Publishing

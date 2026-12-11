@@ -550,6 +550,7 @@ window.__ModuleLoader__.load({
           return n >= 1000 ? (Math.round(n / 100) / 10) + 'k' : String(n);
         }
         function usageTitle(u) {
+          /* node:coverage ignore next 2 */ // unreachable: the usage chip is only rendered when state.usage.calls is truthy
           if (!u) return '';
           return 'LLM calls by this plugin: ' + (u.calls || 0) + (u.autoCalls ? ' (' + u.autoCalls + ' auto plans)' : '') +
             ' · in ' + fmtTokens(u.inputTokens) + ' · out ' + fmtTokens(u.outputTokens) +
@@ -593,6 +594,8 @@ window.__ModuleLoader__.load({
           const [detailMode, setDetailMode] = React.useState('deep'); // 'quick' or 'deep'
           const [taskPlanOn, setTaskPlanOn] = React.useState(isTaskPlanEnabled());
           const abortRef = React.useRef(null);
+          // Latest semantic draft state, readable from the async handler after the request returns.
+          const bridgeRef = React.useRef(null);
 
           // Watch the editor for draft changes via MutationObserver
           React.useEffect(function() {
@@ -646,6 +649,7 @@ window.__ModuleLoader__.load({
             }
           }, [error]);
 
+          bridgeRef.current = bridge;
           var bridged = !bridgeFailed && bridge !== null;
           var draftPresent = bridged ? bridge.draft.trim().length > 0 : hasDraft;
           // The editor is read-only while a message is being sent: do not rewrite it then.
@@ -703,9 +707,27 @@ window.__ModuleLoader__.load({
 
               if (data && data.usage) setLastUsage(data.usage);
               if (response.ok && data.enhanced) {
+                // The request takes seconds: never overwrite what the user did meanwhile.
+                var latest = bridgeRef.current;
+                if (!bridgeFailed && latest) {
+                  if (latest.phase !== 'plain') {
+                    setError('O rascunho foi enviado ou bloqueado durante o aprimoramento; resultado descartado.');
+                    return;
+                  }
+                  if (latest.draft.trim() !== draft) {
+                    var okReplace = true;
+                    try {
+                      okReplace = window.confirm('Voc\u00ea editou o rascunho enquanto o aprimoramento rodava. Substituir pelo texto aprimorado?');
+                    } catch (e) { okReplace = true; }
+                    if (!okReplace) return;
+                  }
+                }
                 // Replace the draft with the enhanced text
                 if (inputActions && inputActions.setDraft) {
                   inputActions.setDraft(data.enhanced);
+                }
+                if (data.truncated) {
+                  setError('Resposta cortada pelo limite de sa\u00edda (maxOutputTokens): revise o final do prompt.');
                 }
               } else {
                 var errMsg = data.error || ('HTTP ' + response.status);

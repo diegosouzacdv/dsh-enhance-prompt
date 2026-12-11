@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — Plugin para DeepSeek Harness
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.2-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -96,7 +96,8 @@ modelo chama todo_write ──> evento tool/call (espelho instantâneo)
 
 O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
-- Escrita **atômica** com debounce de 500 ms (arquivo tmp + rename) e flush final no unload do plugin
+- Escrita **atômica** (arquivo tmp por processo + rename); o `todo/write` do modelo e todo plano armazenado são gravados **na hora**, então um kill forçado nunca os perde. As demais mudanças (contadores de uso, preferências do toggle) usam debounce de 500 ms e são gravadas no unload do plugin
+- O diretório do profile é criado se não existir; várias instâncias (até em processos separados) no mesmo profile **mesclam** ao salvar sob um arquivo de trava (`enhance-prompt-state.json.lock`; trava abandonada é assumida após 5 s): vence a entrada mais nova e ids apagados de propósito não voltam
 - Schema versionado (`version: 1`); arquivo ilegível/corrompido começa limpo em vez de quebrar
 - Retenção de 7 dias (aplicada ao carregar o arquivo), limitado às 200 sessões-raiz mais recentes (sessões de subagentes saem junto com a raiz)
 - Guarda planos, status ao vivo e a preferência do toggle por sessão; o cooldown do auto-plano fica só em memória
@@ -338,7 +339,7 @@ enhance-prompt/
 - Listeners de eventos (`ctx.on`):
   - `session/event` → `tool/call` (espelho de todo_write + detecção de falhas), `todo/write` (snapshot autoritativo), `user/message` (auto-plano)
   - `agent/error` → injeção automática de task de Debug
-- Estado durável: Maps `todoState` + `taskPlanPrefs`, persistência JSON atômica com debounce no diretório do profile
+- Estado durável: Maps `todoState` + `taskPlanPrefs`, persistência JSON atômica no diretório do profile (gravação imediata para todo/write e planos, debounce para o resto, merge ao salvar entre instâncias)
 
 ### Client (`client.js`)
 
@@ -358,6 +359,7 @@ enhance-prompt/
 | "No active session found" | Abra um workspace/sessão antes |
 | "Rate limited" | Aguarde 3 s após o último aprimoramento manual *bem-sucedido* (limite global; auto-planos não sofrem rate limit). Aparece como mensagem de erro, HTTP 500 |
 | "An enhancement is already running for this session" | Um aprimoramento manual por sessão por vez; cancele o atual (✨ de novo) ou aguarde |
+| "Resposta cortada pelo limite de saída" (aviso vermelho após o ✨) | A resposta atingiu `maxOutputTokens`; aumente (o `<task_list>` pendurado já é removido do seu prompt) |
 | Auto-planos gastam muitos tokens | Use `autoPlan: off`, ou `autoPlanModel` com um modelo mais barato; confira o contador `⚡` no header do painel |
 | ✨ pede confirmação sobre referências | Os chips `@` do editor viram texto simples quando o prompt aprimorado substitui o rascunho |
 | Painel fica em `PLAN` após um auto-plano | Esperado até o modelo chamar `todo_write` pela primeira vez: ele recebe as instruções como contexto dinâmico, mas pode escolher não rastrear um pedido trivial |

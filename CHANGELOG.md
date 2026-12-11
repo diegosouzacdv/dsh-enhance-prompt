@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-12
+
+Persistence hardening and full test coverage.
+
+### Fixed
+- **Last `todo/write` lost on a hard kill**: the debounced (500 ms) save left a window where an app kill dropped the model's latest list. `todo/write` and stored plans are now flushed immediately (usage counters and toggle preferences keep the debounce and are flushed on unload)
+- **Silent persistence failure on a fresh profile**: when `<profile>/` did not exist the save failed without a trace and nothing was ever stored. The directory is now created (`mkdirSync` recursive)
+- **Several instances on one profile overwrote each other** (last writer won): each save now merges with the file (newer entry wins, entries past retention dropped, ids cleared on purpose are not re-imported, toggle preferences from the file are kept) and the temp file name is unique per process
+- **Read-merge-write race between processes**: the merge runs under a lock file (`enhance-prompt-state.json.lock`, created atomically with `O_EXCL`; 20 attempts x 10 ms; a lock older than 5 s is taken over; if it cannot be obtained the save proceeds unlocked instead of being lost). A test with two real processes writing 80 sessions loses none
+
+### Added
+- `test/coverage.test.mjs` (branch, limit and failure paths) and `test/client.test.mjs` (`client.js` in a `vm` with a mini React, fake DOM, timers and fetch): **100% lines, branches and functions** of `index.js` and `client.js` (100 tests). `npm run coverage` prints the table
+- A few provably unreachable defensive guards carry an inline `/* node:coverage ignore next */` note with the reason (comments only, no logic change)
+
+## [1.6.1] - 2026-12-12
+
+General bug-hunt round (code re-read, fuzzing of the host with malformed LLM output and events, 10k-row performance probe).
+
+### Fixed
+- **LLM errors were swallowed**: the DSH 44 `finish` chunk carries the failure in `reason.failure`; real provider errors (invalid key, context window…) showed up as "empty response". They are now reported, and failed or cancelled calls are still counted in the usage counter
+- **Truncated replies**: with the output cap, a reply cut inside `<task_list>` leaked half a JSON block into the draft. Every block (and any dangling one) is now stripped, task text never carries the protocol tags, a reply with only a task list is an explicit error, and `truncated` is returned and shown as a hint
+- **⌫ came back**: clearing the plan was undone by the next poll (reconciliation re-read the log). It stays cleared until the model writes a new list
+- **Plans appended to a finished plan never reached the model**: instructions are now tracked per session (`dueTasks`) and delivered until the model's next `todo_write`
+- **✨ overwrote edits made while waiting**: the client confirms when the draft changed, discards the result when the message was already sent or locked
+- Smart auto plan: an instruction that merely starts with "ok"/"pode"/"continue" is no longer a confirmation (acknowledgements are ≤ 8 words); an auto-injected `Debug:` item no longer blocks planning; a never-started plan stops blocking after 30 minutes
+- The `⚡` counter no longer goes stale behind `since=<stamp>`; malformed POST bodies (`null`, `[]`, `{"text":5}`) get `400` instead of `500`; `PATCH` has the 100 KB cap
+
+### Added
+- 8 more host tests (34 total)
+
 ## [1.6.0] - 2026-12-12
 
 Cost, cancellation and security audit of the enhance flow against the DSH 44.7.0 source.
