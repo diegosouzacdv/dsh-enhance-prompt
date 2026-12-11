@@ -152,6 +152,7 @@ export function apply(ctx, config) {
         const prev = todoState.get(sid)
         todoState.set(sid, {
           planId: prev?.planId || Date.now(),
+          rev: prev?.rev || Date.now(),
           mode: prev?.mode || 'deep',
           tasks: prev?.tasks || [],
           todos,
@@ -346,19 +347,13 @@ export function apply(ctx, config) {
           if (req.method === 'GET') {
             const url = new URL(req.url || '/', 'http://localhost')
             const sid = url.searchParams.get('session')
-            let state = sid ? todoState.get(sid) : undefined
-            if (!state) {
-              // Fallback: most recently updated entry (single-user desktop app).
-              let best = null
-              for (const entry of todoState.values()) {
-                if (!best || (entry.updatedAt || 0) > (best.updatedAt || 0)) best = entry
-              }
-              state = best
-            }
+            // STRICT per-session isolation: never leak another session's plan.
+            const state = sid ? todoState.get(sid) : undefined
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
             res.end(JSON.stringify(state
               ? {
                   planId: state.planId,
+                  rev: state.rev,
                   mode: state.mode,
                   tasks: state.tasks || [],
                   todos: state.todos || null,
@@ -447,16 +442,26 @@ export function apply(ctx, config) {
           const effectiveMode = requestDetailLevel || detailLevel
 
           // --- Store the generated Task Plan for live tracking ---
+          // Merge semantics: a new enhancement ADDS to the existing plan of
+          // this session instead of replacing it. Tasks already planned or
+          // already tracked live are kept (with their status); only the
+          // model's own todo_write updates can remove tasks.
           const sid = agent?.session?.id || sessionId
-          const planId = Date.now()
+          const rev = Date.now()
           if (sid && result.tasks.length > 0) {
+            const prev = todoState.get(sid)
+            const mergedTasks = mergeTaskLists(prev?.tasks, result.tasks)
+            const mergedTodos = prev?.todos
+              ? mergeLiveTodos(prev.todos, result.tasks)
+              : null
             todoState.set(sid, {
-              planId,
+              planId: prev?.planId || rev,
+              rev,
               mode: effectiveMode,
-              tasks: result.tasks,
-              todos: null,
-              source: 'plan',
-              updatedAt: Date.now(),
+              tasks: mergedTasks,
+              todos: mergedTodos,
+              source: mergedTodos ? 'live' : 'plan',
+              updatedAt: rev,
             })
             pruneTodoState()
           }
@@ -468,7 +473,7 @@ export function apply(ctx, config) {
             enhanced: result.text,
             tasks: result.tasks,
             mode: effectiveMode,
-            planId: result.tasks.length > 0 ? planId : null,
+            rev: sid && result.tasks.length > 0 ? rev : null,
           }))
         } catch (err) {
           if (!res.headersSent) {
@@ -488,6 +493,54 @@ export function apply(ctx, config) {
     disposeEventListener()
     todoState.clear()
   }
+}
+
+/** Normalize task content for dedup/matching. */
+function normContent(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, ' ').trim()
+}
+
+/**
+ * Merge a freshly generated task list into the session's existing plan.
+ * Existing tasks keep their id/weight/deps; only NEW content is appended.
+ */
+function mergeTaskLists(existing, incoming) {
+  const merged = Array.isArray(existing) ? existing.slice() : []
+  const seen = new Set(merged.map((t) => normContent(t.content)))
+  let extra = merged.length
+  for (const t of incoming || []) {
+    const key = normContent(t.content)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    extra++
+    merged.push({ ...t, id: t.id && !merged.some((m) => m.id === t.id) ? t.id : 'T' + extra })
+  }
+  return merged.slice(-40)
+}
+
+/**
+ * Append new plan tasks (not already present) as pending items to the live
+ * todo list, so an in-flight plan accumulates instead of being replaced.
+ * The model's next todo_write remains authoritative and may prune them.
+ */
+function mergeLiveTodos(todos, incoming) {
+  const merged = (todos || []).slice()
+  const seen = new Set(merged.map((t) => normContent(t.content)))
+  let n = merged.length
+  for (const t of incoming || []) {
+    const key = normContent(t.content)
+    if (!key || seen.has(key)) continue
+    // Also skip when an existing todo contains / is contained by the new task.
+    let dup = false
+    for (const s of seen) {
+      if (s.includes(key) || key.includes(s)) { dup = true; break }
+    }
+    if (dup) continue
+    seen.add(key)
+    n++
+    merged.push({ id: 'P' + n, content: t.content, status: 'pending' })
+  }
+  return merged.slice(-60)
 }
 
 /**

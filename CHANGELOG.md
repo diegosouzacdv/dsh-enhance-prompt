@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-11
+
+### Fixed
+- **Per-session isolation**: `GET /plugin/enhance-prompt` no longer falls back to the most recent plan — a session only ever sees its own Task Plan (the panel entry now receives the exact `sessionId` via the slot's `inject` hook)
+- **Merge instead of replace**: enhancing again while a plan exists ADDS the new tasks (dedup by content) instead of wiping the plan; live `todo_write` todos accumulate new pending tasks; only the model's own `todo_write` updates can remove tasks
+
+### Changed
+- **Compact panel**: smaller rows/icons/paddings (the 1.2.0 panel was too large)
+- **Panel position selector** (button in the header, persisted in localStorage): horizontal below the prompt input (same width, in `conversation.composer.dock`) or vertical floating on left/right × top/bottom (portaled to `document.body`)
+- Side layouts auto-expand; bottom layout keeps the D/Q smart collapse
+
 ## [1.2.0] - 2026-12-10
 
 ### Added — Task Plan (live todo tracking, inspired by Roo/Zoo Code's Task Todo List, and beyond)
