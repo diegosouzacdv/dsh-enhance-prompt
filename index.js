@@ -14,6 +14,10 @@
  *   maxContextMessages: number     (default: 10)
  */
 
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+
 const QUICK_SYSTEM_PROMPT = `You are a prompt engineer. Expand the user's brief prompt into a clearer, more specific, and technically precise version. Rules:
 1. Preserve the original intent exactly.
 2. Add relevant technical details and constraints the user likely wants but didn't state.
@@ -116,6 +120,54 @@ export function apply(ctx, config) {
   const taskPlanPrefs = new Map()
   const autoPlanCooldown = new Map() // sessionId -> last auto-gen timestamp
 
+  // --- Durable persistence: Task Plans survive app restarts ---
+  const STATE_VERSION = 1
+  let stateFile = null
+  try {
+    const profileDir = process.env.DSH_PROFILE_DIR
+      || path.join(os.homedir(), '.dsh', 'profiles', process.env.DSH_PROFILE || 'desktop')
+    stateFile = path.join(profileDir, 'enhance-prompt-state.json')
+  } catch { stateFile = null }
+
+  let saveTimer = null
+  function writeStateNow() {
+    if (!stateFile) return
+    try {
+      const payload = {
+        version: STATE_VERSION,
+        savedAt: Date.now(),
+        todoState: [...todoState.entries()],
+        taskPlanPrefs: [...taskPlanPrefs.entries()],
+      }
+      const tmp = stateFile + '.tmp'
+      fs.writeFileSync(tmp, JSON.stringify(payload))
+      fs.renameSync(tmp, stateFile)
+    } catch (err) {
+      console.warn('[enhance-prompt] state save failed:', err?.message)
+    }
+  }
+  function saveState() {
+    if (!stateFile) return
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(writeStateNow, 500)
+  }
+  function loadState() {
+    if (!stateFile) return
+    try {
+      const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      if (!data || data.version !== STATE_VERSION) return
+      const cutoff = Date.now() - 7 * 24 * 3600 * 1000 // keep 7 days
+      for (const [sid, st] of (data.todoState || [])) {
+        if (st && typeof st === 'object' && (st.updatedAt || 0) >= cutoff) todoState.set(sid, st)
+      }
+      for (const [sid, v] of (data.taskPlanPrefs || [])) {
+        taskPlanPrefs.set(sid, v === true)
+      }
+      pruneTodoState()
+    } catch { /* first run or unreadable file: start fresh */ }
+  }
+  loadState()
+
   function pruneTodoState() {
     if (todoState.size <= 50) return
     const entries = [...todoState.entries()].sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0))
@@ -160,6 +212,7 @@ export function apply(ctx, config) {
       updatedAt: Date.now(),
     })
     pruneTodoState()
+    saveState()
   }
 
   function injectDebugTask(sid, label) {
@@ -175,6 +228,7 @@ export function apply(ctx, config) {
       auto: true,
     }])
     state.updatedAt = Date.now()
+    saveState()
   }
 
   /**
@@ -210,6 +264,7 @@ export function apply(ctx, config) {
             updatedAt: rev,
           })
           pruneTodoState()
+          saveState()
         } catch {
           // Auto-generation must never surface errors to the user.
         }
@@ -481,6 +536,7 @@ export function apply(ctx, config) {
             const url = new URL(req.url || '/', 'http://localhost')
             const sid = url.searchParams.get('session')
             const cleared = sid ? todoState.delete(sid) : false
+            saveState()
             // Best-effort: stop the agent's running work for this session.
             try {
               const agent = sid ? agents.get(sid) : null
@@ -502,6 +558,7 @@ export function apply(ctx, config) {
               const parsedCfg = JSON.parse(body || '{}')
               if (parsedCfg.sessionId) {
                 taskPlanPrefs.set(parsedCfg.sessionId, parsedCfg.taskPlan === true)
+                saveState()
               }
               res.writeHead(200, { 'Content-Type': 'application/json' })
               res.end(JSON.stringify({ ok: true }))
@@ -614,6 +671,7 @@ export function apply(ctx, config) {
               updatedAt: rev,
             })
             pruneTodoState()
+            saveState()
           }
 
           if (!res.headersSent) {
@@ -643,6 +701,8 @@ export function apply(ctx, config) {
     disposeRoute()
     disposeEventListener()
     disposeErrorListener()
+    if (saveTimer) clearTimeout(saveTimer)
+    writeStateNow() // final flush before unload
     todoState.clear()
   }
 }
