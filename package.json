@@ -1,6 +1,6 @@
 {
   "name": "@diegosouzacdv/dsh-enhance-prompt",
-  "version": "1.4.1",
+  "version": "1.6.2",
   "type": "module",
   "description": "Enhance your prompt with AI-generated technical detail before sending — plus a live Task Plan with real-time tracking, weighted progress, and task dependencies for DeepSeek Harness",
   "license": "MIT",

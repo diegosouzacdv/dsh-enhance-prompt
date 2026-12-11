@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-11
+
+### Changed
+- **Version bump to 1.6.2** (release alignment)
+- **Documentation overhaul**: full README rewrite (EN) plus a new Portuguese README (`README.pt.md`) covering the complete Task Plan feature set
+- New `docs/TECHNICAL.md`: full technical summary with reference URLs to the DSH internals and external sources this plugin builds on
+
 ## [1.4.1] - 2026-12-11
 
 ### Added

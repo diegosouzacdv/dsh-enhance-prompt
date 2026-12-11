@@ -2,7 +2,7 @@
 
 > Referência técnica de como o plugin funciona por dentro: arquitetura, fluxos de dados, modelo de estado, APIs do Cordis/DSH utilizadas, decisões de projeto e armadilhas encontradas.
 >
-> Versão documentada: **1.4.1** · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
+> Versão documentada: **1.6.2** · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
 
 ---
 
