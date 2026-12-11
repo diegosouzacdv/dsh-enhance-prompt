@@ -1,16 +1,21 @@
 # ✨ Enhance Prompt — DeepSeek Harness Plugin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](CHANGELOG.md)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
-AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Transforms your brief prompt into a detailed, technically precise, **context-grounded** prompt before you send it — using the same LLM already configured in your session.
+AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Transforms your brief prompt into a detailed, technically precise, **context-grounded** prompt before you send it — using the same LLM already configured in your session — and turns it into a **live Task Plan** that tracks the model's progress in real time.
 
 ---
 
 ## Features
 
 - **✨ One-click enhancement** — neon card button in the composer toolbar (next to Send)
+- **📋 Task Plan with live tracking** — every enhancement generates a structured task list; a panel above the composer marks tasks pending → in progress → completed **in real time** as the model works (folds the model's `todo_write` calls from session events)
+- **Weighted progress bar** — tasks carry an LLM-estimated effort weight (1–5); progress advances by complexity, not task count
+- **Dependency graph chips** — `⇠ T1,T2` chips with indentation; blocked tasks dim until dependencies complete
+- **Smart collapse (D/Q)** — Quick: 3–6 macro tasks, collapsed bar; Deep: 5–12 granular tasks, expanded list
+- **Export** — download the final task log as Markdown or JSON for audit
 - **Two modes** with visual toggle:
   - **Deep (D)** 🔵 — Full context grounding: workspace path, conversation history, specific file references, structured output format, acceptance criteria
   - **Quick (Q)** 🟣 — Fast expansion: clarifies and adds technical detail without context injection
@@ -19,7 +24,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **Slash command** — type `/enhance <text>` directly in the composer
 - **Uses your session's model** — no separate API key needed; inherits provider/model from the composer's model selector
 - **Undo support** — Ctrl+Z restores your original prompt after enhancement
-- **Production hardened** — timeout, rate limiting, body size limits, input sanitization
+- **Production hardened** — timeout, rate limiting, body size limits, input sanitization, graceful fallback when the task list is malformed
 
 ## UI
 

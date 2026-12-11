@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-10
+
+### Added — Task Plan (live todo tracking, inspired by Roo/Zoo Code's Task Todo List, and beyond)
+- Every enhancement now also generates a structured task list (`<task_list>` JSON block, parsed and stripped host-side)
+- **Live tracking**: the enhanced prompt instructs the executing model to maintain the list via DSH's built-in `todo_write`; the host folds every `todo_write` call from `session/event` (`tool/call`) into per-session state, and the panel updates pending → in_progress → completed in real time (1.5 s poll over `GET /plugin/enhance-prompt`)
+- **Task Plan panel** above the composer (`conversation.input.dock` slot): neon card matching the D/Q mode color, LIVE/PLANNED badge, per-task status icons (pulsing yellow in-progress, glowing green completed)
+- **Weighted progress bar**: each task carries an LLM-estimated effort weight (1–5); the bar advances by complexity, not task count
+- **Dependency chips**: `dependsOn` renders as `⇠ T1,T2` chips with indentation; blocked tasks render dimmed until dependencies complete
+- **Smart collapse**: Quick mode → 3–6 macro tasks, panel collapsed to the bar; Deep mode → 5–12 granular tasks, expanded
+- **Export**: MD and JSON buttons download the task log (statuses, weights, dependencies, timestamp) for audit
+- `## Task Management` section auto-appended to the enhanced prompt so the model keeps the plan alive with `todo_write`
+
+### Robustness
+- Graceful fallback: malformed or missing `<task_list>` → classic enhance-only behavior, UI never breaks
+- Event listener is fully wrapped in try/catch — never interferes with the session feed
+- Task Plan state map pruned to 50 sessions; cleared on plugin dispose
+
 ## [1.1.0] - 2026-12-10
 
 ### Added

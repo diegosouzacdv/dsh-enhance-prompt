@@ -1,6 +1,6 @@
 # Enhance Prompt
 
-Transforms your brief prompt into a detailed, technically precise prompt using AI before you send it.
+Transforms your brief prompt into a detailed, technically precise prompt using AI before you send it — and turns it into a **live Task Plan** that tracks the model's progress in real time.
 
 ## How to use
 
@@ -9,8 +9,23 @@ Transforms your brief prompt into a detailed, technically precise prompt using A
 3. Wait for the AI to generate the enhanced version
 4. Review the enhanced prompt in the composer — edit it if needed
 5. Send it as usual
+6. The **Task Plan panel** appears above the composer: send the prompt and watch tasks flip from pending → in progress → completed live while the model works
 
 You can also type `/enhance <your prompt>` directly in the composer.
+
+## Task Plan (live todo tracking)
+
+Every enhancement also produces a structured task breakdown (`<task_list>` JSON, parsed and stripped host-side). The enhanced prompt instructs the executing model to maintain that exact list with DSH's built-in `todo_write` tool; the plugin listens to session events and mirrors every `todo_write` call into the panel in real time.
+
+Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
+
+- **Weighted progress bar** — each task carries an effort weight (1–5) estimated by the LLM; the bar advances by complexity, not by task count
+- **Dependency chips** — tasks show `⇠ T1,T2` when they depend on others; blocked tasks render dimmed until their dependencies complete
+- **Smart collapse (D/Q)** — Quick mode generates 3–6 macro tasks and collapses the panel to the progress bar; Deep mode generates 5–12 granular tasks with dependencies and expands automatically
+- **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLANNED` while it still shows the generated plan
+- **Export** — `MD` and `{}` buttons download the final task log (statuses, weights, dependencies, timestamp) as Markdown or JSON for audit
+
+If the model produces no valid task list (trivial question, malformed JSON), the plugin falls back gracefully to the classic enhance-only behavior — the UI never breaks.
 
 ## What it does
 

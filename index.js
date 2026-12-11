@@ -1,6 +1,7 @@
 /**
  * Enhance Prompt — Host half.
  * Registers the /enhance slash command AND a web route for the client button.
+ * v1.2.0: Task Plan — structured task list generation + live todo_write tracking.
  * Transforms a brief user prompt into a highly detailed, technically precise prompt
  * via the configured LLM, grounded in the actual session and workspace context.
  *
@@ -46,6 +47,44 @@ CRITICAL RULES:
 
 Then add debugging context and instructions AROUND it. Never remove, summarize, or paraphrase the original error message. The enhanced prompt must contain the literal original text so the AI assistant can see exactly what the user reported.`
 
+/**
+ * Suffix appended to the system prompt so the model also produces a structured
+ * task breakdown after the enhanced text. Parsed and stripped host-side; a
+ * malformed block degrades gracefully to "enhanced text only" (legacy flow).
+ */
+function taskListSuffix(quick) {
+  return `
+
+TASK LIST REQUIREMENT (mandatory final output step):
+After the enhanced prompt text, on a new line, append EXACTLY this block and nothing else after it:
+<task_list>
+{"tasks":[{"id":"T1","content":"...","weight":1,"dependsOn":[]}]}
+</task_list>
+Rules for the task list:
+- ${quick
+    ? 'Produce 3 to 6 MACRO tasks (high-level phases only).'
+    : 'Produce 5 to 12 GRANULAR tasks, using dependsOn to express ordering where it matters.'}
+- id: sequential "T1", "T2", ...
+- content: imperative, max ~12 words, SAME LANGUAGE as the enhanced prompt.
+- weight: integer 1-5 estimating relative effort/complexity of the task.
+- dependsOn: array of task ids that must complete before this one (empty array if none).
+- If the user input is a trivial question or small talk (not a work request), output <task_list>{"tasks":[]}</task_list>.
+- The block must be valid JSON inside the tags. No comments, no trailing commas.`
+}
+
+/**
+ * Section appended to the enhanced prompt itself so the executing model keeps
+ * the Task Plan alive through DSH's built-in todo_write tool (live tracking).
+ */
+function taskManagementSection(tasks) {
+  const lines = tasks.map((t) => `- [ ] ${t.content}`).join('\n')
+  return `
+
+## Task Management
+Track this exact task list with the todo_write tool: create all tasks at the start, mark each one in_progress when you begin it and completed as soon as it is done. If the plan needs to change (errors, new discoveries), update the todo list with todo_write instead of abandoning it.
+${lines}`
+}
+
 export const inject = ['commands', 'llm', 'webServer', 'agents', 'workingDirectory']
 
 // --- Production limits ---
@@ -65,12 +104,69 @@ export function apply(ctx, config) {
   const webServer = ctx.webServer
   const workingDirectory = ctx.workingDirectory
 
+  // --- Task Plan state: sessionId -> { planId, mode, tasks, todos, source, updatedAt } ---
+  // `tasks`  = plan generated at enhance time (weights + dependencies).
+  // `todos`  = live status folded from the model's todo_write tool calls.
+  const todoState = new Map()
+
+  function pruneTodoState() {
+    if (todoState.size <= 50) return
+    const entries = [...todoState.entries()].sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0))
+    while (todoState.size > 50 && entries.length) {
+      todoState.delete(entries.shift()[0])
+    }
+  }
+
   // detailLevel: 'quick' (fast, no context) or 'deep' (full context grounding)
   const detailLevel = config.detailLevel || 'deep'
   const isQuick = detailLevel === 'quick'
   const systemPrompt = config.systemPrompt || (isQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT)
   const includeContext = isQuick ? false : (config.includeContext !== false)
   const maxContextMessages = config.maxContextMessages || (isQuick ? 3 : 10)
+
+  // --- Live tracking: fold todo_write tool calls from every session log ---
+  // Session events of type `tool/call` carry { name, arguments }; when the
+  // executing model maintains its todo list, we mirror it into todoState so
+  // the client panel marks pending -> in_progress -> completed in real time.
+  let disposeEventListener = () => {}
+  try {
+    const off = ctx.on('session/event', (session, event) => {
+      try {
+        if (!event || event.type !== 'tool/call') return
+        const data = event.data || {}
+        if (data.name !== 'todo_write') return
+        let args = data.arguments
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args) } catch { return }
+        }
+        if (!args || !Array.isArray(args.todos)) return
+        const sid = session?.id
+        if (!sid) return
+        const todos = args.todos.slice(0, 60).map((t, i) => ({
+          id: 'L' + (i + 1),
+          content: String(t?.content ?? '').slice(0, 300),
+          status: t?.status === 'completed' ? 'completed'
+            : t?.status === 'in_progress' ? 'in_progress'
+            : 'pending',
+        }))
+        const prev = todoState.get(sid)
+        todoState.set(sid, {
+          planId: prev?.planId || Date.now(),
+          mode: prev?.mode || 'deep',
+          tasks: prev?.tasks || [],
+          todos,
+          source: 'live',
+          updatedAt: Date.now(),
+        })
+        pruneTodoState()
+      } catch {
+        // Never break the session feed because of panel bookkeeping.
+      }
+    })
+    if (typeof off === 'function') disposeEventListener = off
+  } catch (err) {
+    console.warn('[enhance-prompt] session/event listener failed:', err?.message)
+  }
 
   /**
    * Core enhancement logic: takes text, calls LLM, returns enhanced text.
@@ -115,7 +211,7 @@ export function apply(ctx, config) {
 
     messages.push({
       role: 'system',
-      content: [{ type: 'text', text: effectiveSystemPrompt }],
+      content: [{ type: 'text', text: effectiveSystemPrompt + taskListSuffix(effectiveQuick) }],
     })
 
     // Build context from session and workspace (skipped in quick mode)
@@ -183,11 +279,20 @@ export function apply(ctx, config) {
       clearTimeout(timeoutId)
     }
 
-    const result = enhanced.trim()
-    if (!result) {
+    const raw = enhanced.trim()
+    if (!raw) {
       throw new Error('The model returned an empty response.')
     }
-    return result
+
+    // --- Parse and strip the <task_list> block (graceful fallback) ---
+    const parsedResult = parseTaskList(raw)
+    const cleanText = parsedResult.text
+    const tasks = parsedResult.tasks
+
+    // Append the live-tracking instruction only when we actually have tasks.
+    const finalText = tasks.length > 0 ? cleanText + taskManagementSection(tasks) : cleanText
+
+    return { text: finalText, tasks, plainText: cleanText }
   }
 
   // --- Register the /enhance slash command ---
@@ -207,7 +312,7 @@ export function apply(ctx, config) {
 
       try {
         const result = await enhanceText(text, agent, signal)
-        return { kind: 'success', text: result }
+        return { kind: 'success', text: result.text }
       } catch (err) {
         return {
           kind: 'error',
@@ -227,13 +332,40 @@ export function apply(ctx, config) {
         try {
           // --- CORS headers ---
           res.setHeader('Access-Control-Allow-Origin', '*')
-          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
           res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
 
           // Handle CORS preflight
           if (req.method === 'OPTIONS') {
             res.writeHead(204)
             res.end()
+            return
+          }
+
+          // --- GET: live Task Plan state for the client panel ---
+          if (req.method === 'GET') {
+            const url = new URL(req.url || '/', 'http://localhost')
+            const sid = url.searchParams.get('session')
+            let state = sid ? todoState.get(sid) : undefined
+            if (!state) {
+              // Fallback: most recently updated entry (single-user desktop app).
+              let best = null
+              for (const entry of todoState.values()) {
+                if (!best || (entry.updatedAt || 0) > (best.updatedAt || 0)) best = entry
+              }
+              state = best
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify(state
+              ? {
+                  planId: state.planId,
+                  mode: state.mode,
+                  tasks: state.tasks || [],
+                  todos: state.todos || null,
+                  source: state.source || 'plan',
+                  updatedAt: state.updatedAt,
+                }
+              : { planId: null, tasks: [], todos: null }))
             return
           }
 
@@ -312,10 +444,32 @@ export function apply(ctx, config) {
           }
 
           const result = await enhanceText(text, agent, undefined, requestDetailLevel)
+          const effectiveMode = requestDetailLevel || detailLevel
+
+          // --- Store the generated Task Plan for live tracking ---
+          const sid = agent?.session?.id || sessionId
+          const planId = Date.now()
+          if (sid && result.tasks.length > 0) {
+            todoState.set(sid, {
+              planId,
+              mode: effectiveMode,
+              tasks: result.tasks,
+              todos: null,
+              source: 'plan',
+              updatedAt: Date.now(),
+            })
+            pruneTodoState()
+          }
+
           if (!res.headersSent) {
             res.writeHead(200, { 'Content-Type': 'application/json' })
           }
-          res.end(JSON.stringify({ enhanced: result }))
+          res.end(JSON.stringify({
+            enhanced: result.text,
+            tasks: result.tasks,
+            mode: effectiveMode,
+            planId: result.tasks.length > 0 ? planId : null,
+          }))
         } catch (err) {
           if (!res.headersSent) {
             res.writeHead(500, { 'Content-Type': 'application/json' })
@@ -331,7 +485,41 @@ export function apply(ctx, config) {
   return () => {
     disposeCommand()
     disposeRoute()
+    disposeEventListener()
+    todoState.clear()
   }
+}
+
+/**
+ * Parse and strip the <task_list> block from the raw LLM output.
+ * Graceful fallback: no tags or malformed JSON -> enhanced text only, no tasks.
+ * @returns {{ text: string, tasks: Array<{id: string, content: string, weight: number, dependsOn: string[], status: string}> }}
+ */
+function parseTaskList(raw) {
+  const match = raw.match(/<task_list>([\s\S]*?)<\/task_list>/i)
+  if (!match) return { text: raw, tasks: [] }
+  const text = (raw.slice(0, match.index) + raw.slice(match.index + match[0].length)).trim()
+  let tasks = []
+  try {
+    const parsed = JSON.parse(match[1].trim())
+    if (parsed && Array.isArray(parsed.tasks)) {
+      tasks = parsed.tasks
+        .filter((t) => t && typeof t.content === 'string' && t.content.trim())
+        .slice(0, 30)
+        .map((t, i) => ({
+          id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : 'T' + (i + 1),
+          content: t.content.trim().slice(0, 300),
+          weight: Number.isFinite(t.weight) ? Math.min(5, Math.max(1, Math.round(t.weight))) : 1,
+          dependsOn: Array.isArray(t.dependsOn)
+            ? t.dependsOn.filter((d) => typeof d === 'string').slice(0, 5)
+            : [],
+          status: 'pending',
+        }))
+    }
+  } catch {
+    // Malformed JSON: strip the block anyway (keep the prompt clean), no tasks.
+  }
+  return { text, tasks }
 }
 
 /**

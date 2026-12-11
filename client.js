@@ -37,19 +37,273 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        function EnhancePromptButton(props) {
-          const inputActions = props.inputActions;
-
-          // Session ID for the web route call
+        // ---------- Shared helpers ----------
+        function resolveSessionId(props) {
           var sessionId = props.sessionId
             || (props.session && props.session.id)
             || null;
-
-          // Fallback: extract sessionId from the URL path
           if (!sessionId) {
             var urlMatch = window.location.pathname.match(/session\/([^/?#]+)/);
             if (urlMatch) sessionId = urlMatch[1];
           }
+          return sessionId;
+        }
+
+        function norm(s) {
+          return (s || '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, ' ').trim();
+        }
+
+        function downloadFile(name, content, mime) {
+          try {
+            var blob = new Blob([content], { type: mime });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = name;
+            a.click();
+            setTimeout(function() { URL.revokeObjectURL(a.href); }, 2000);
+          } catch (e) { /* ignore */ }
+        }
+
+        // ---------- Task Plan panel (conversation.input.dock) ----------
+        function TaskPanel(props) {
+          var sessionId = resolveSessionId(props);
+          var stateRef = React.useState(null);
+          var state = stateRef[0], setState = stateRef[1];
+          var dismissedRef = React.useState(null);
+          var dismissed = dismissedRef[0], setDismissed = dismissedRef[1];
+          var expandRef = React.useState(null); // null = auto (mode-driven)
+          var expandedOverride = expandRef[0], setExpandedOverride = expandRef[1];
+
+          // Poll the Host for live Task Plan state.
+          React.useEffect(function() {
+            var stopped = false;
+            function poll() {
+              fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), {
+                headers: { 'Accept': 'application/json' },
+              })
+                .then(function(r) { return r.text(); })
+                .then(function(t) {
+                  if (stopped) return;
+                  try {
+                    var data = JSON.parse(t);
+                    if (data && data.planId && ((data.tasks && data.tasks.length) || (data.todos && data.todos.length))) {
+                      setState(data);
+                    }
+                  } catch (e) { /* ignore malformed */ }
+                })
+                .catch(function() { /* host offline: keep last state */ });
+            }
+            poll();
+            var id = setInterval(poll, 1500);
+            return function() { stopped = true; clearInterval(id); };
+          }, [sessionId]);
+
+          if (!state || dismissed === state.planId) return null;
+
+          var planTasks = state.tasks || [];
+          var liveTodos = (state.todos && state.todos.length) ? state.todos : null;
+          var isLive = !!liveTodos;
+
+          // Merge live todos with plan metadata (weights + dependencies) by content match.
+          var rows;
+          if (isLive) {
+            rows = liveTodos.map(function(td) {
+              var ntd = norm(td.content);
+              var match = null;
+              for (var i = 0; i < planTasks.length; i++) {
+                var np = norm(planTasks[i].content);
+                if (np === ntd || (ntd && np && (np.indexOf(ntd) !== -1 || ntd.indexOf(np) !== -1))) {
+                  match = planTasks[i];
+                  break;
+                }
+              }
+              return {
+                id: match ? match.id : td.id,
+                content: td.content,
+                status: td.status,
+                weight: match ? match.weight : 1,
+                dependsOn: match ? match.dependsOn : [],
+              };
+            });
+          } else {
+            rows = planTasks.map(function(t) {
+              return { id: t.id, content: t.content, status: 'pending', weight: t.weight || 1, dependsOn: t.dependsOn || [] };
+            });
+          }
+
+          // Weighted progress (complexity, not task count).
+          var totalW = 0, doneW = 0, doneCount = 0, inProgress = 0;
+          for (var r = 0; r < rows.length; r++) {
+            totalW += rows[r].weight;
+            if (rows[r].status === 'completed') { doneW += rows[r].weight; doneCount++; }
+            else if (rows[r].status === 'in_progress') inProgress++;
+          }
+          var pct = totalW > 0 ? Math.round((doneW / totalW) * 100) : 0;
+
+          // Smart collapse: Quick mode collapses to the bar; Deep expands.
+          var expanded = expandedOverride !== null ? expandedOverride : state.mode !== 'quick';
+          var allDone = rows.length > 0 && doneCount === rows.length;
+
+          var accent = state.mode === 'quick' ? '#a78bfa' : '#60a5fa';
+
+          function statusIcon(st) {
+            if (st === 'completed') {
+              return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, style: { flexShrink: 0, filter: 'drop-shadow(0 0 3px rgba(74,222,128,0.6))' } },
+                h('circle', { cx: 8, cy: 8, r: 7, fill: 'rgba(74,222,128,0.18)', stroke: '#4ade80', strokeWidth: 1.5 }),
+                h('path', { d: 'M4.8 8.2l2.2 2.2 4.2-4.6', fill: 'none', stroke: '#4ade80', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }));
+            }
+            if (st === 'in_progress') {
+              return h('span', {
+                style: {
+                  width: 14, height: 14, flexShrink: 0, borderRadius: '50%',
+                  background: 'rgba(250,204,21,0.35)', border: '1.5px solid #facc15',
+                  boxShadow: '0 0 6px rgba(250,204,21,0.7)',
+                  animation: 'enhance-pulse 1.2s ease-in-out infinite',
+                  display: 'inline-block',
+                },
+              });
+            }
+            return h('span', {
+              style: {
+                width: 14, height: 14, flexShrink: 0, borderRadius: '50%',
+                border: '1.5px solid #64748b', display: 'inline-block',
+              },
+            });
+          }
+
+          function exportMd() {
+            var lines = ['# Task Plan', '', '- Mode: ' + (state.mode || 'deep'), '- Exported: ' + new Date().toISOString(), '- Progress: ' + doneCount + '/' + rows.length + ' tasks, ' + pct + '% weighted', ''];
+            for (var i = 0; i < rows.length; i++) {
+              var row = rows[i];
+              var box = row.status === 'completed' ? '[x]' : row.status === 'in_progress' ? '[~]' : '[ ]';
+              var deps = row.dependsOn && row.dependsOn.length ? ' _(after ' + row.dependsOn.join(', ') + ')_' : '';
+              lines.push('- ' + box + ' **' + row.id + '** ' + row.content + deps + ' `w' + row.weight + '`');
+            }
+            downloadFile('task-plan.md', lines.join('\n'), 'text/markdown');
+          }
+
+          function exportJson() {
+            downloadFile('task-plan.json', JSON.stringify({
+              planId: state.planId,
+              mode: state.mode,
+              source: state.source,
+              exportedAt: new Date().toISOString(),
+              weightedProgressPct: pct,
+              tasks: rows,
+            }, null, 2), 'application/json');
+          }
+
+          var iconBtn = function(label, title, onClick, child) {
+            return h('button', {
+              onClick: function(e) { e.stopPropagation(); onClick(e); },
+              title: title,
+              'aria-label': label,
+              style: {
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                height: 20, minWidth: 20, padding: '0 5px', borderRadius: 5,
+                border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(148,163,184,0.08)',
+                color: '#cbd5e1', cursor: 'pointer', fontSize: 9, fontWeight: 700,
+                fontFamily: 'monospace', lineHeight: 1, transition: 'all 0.15s',
+              },
+              onMouseEnter: function(e) { e.currentTarget.style.borderColor = accent; e.currentTarget.style.color = accent; },
+              onMouseLeave: function(e) { e.currentTarget.style.borderColor = 'rgba(148,163,184,0.35)'; e.currentTarget.style.color = '#cbd5e1'; },
+            }, child);
+          };
+
+          return h('div', {
+            style: {
+              margin: '0 0 8px',
+              borderRadius: 10,
+              border: '1px solid ' + accent,
+              background: 'rgba(15,15,25,0.92)',
+              boxShadow: '0 0 8px ' + (state.mode === 'quick' ? 'rgba(167,139,250,0.35)' : 'rgba(96,165,250,0.35)') + ', inset 0 0 8px rgba(96,165,250,0.06)',
+              fontSize: 12,
+              color: '#e2e8f0',
+              overflow: 'hidden',
+            },
+          },
+            // Header row
+            h('div', {
+              style: { display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', cursor: 'pointer' },
+              onClick: function() { setExpandedOverride(!expanded); },
+            },
+              // Sparkle
+              h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', stroke: '#facc15', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 4px rgba(250,204,21,0.6))', flexShrink: 0 } },
+                h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'rgba(250,204,21,0.3)' })),
+              h('span', { style: { fontWeight: 700, letterSpacing: 0.3 } }, 'Task Plan'),
+              isLive
+                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 9, fontWeight: 700, color: '#4ade80', fontFamily: 'monospace' } },
+                    h('span', { style: { width: 6, height: 6, borderRadius: '50%', background: '#4ade80', boxShadow: '0 0 5px rgba(74,222,128,0.9)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
+                    'LIVE')
+                : h('span', { style: { fontSize: 9, fontWeight: 700, color: '#94a3b8', fontFamily: 'monospace' } }, 'PLANNED'),
+              // Weighted progress bar
+              h('div', { style: { flex: 1, height: 6, borderRadius: 3, background: 'rgba(148,163,184,0.15)', overflow: 'hidden', minWidth: 60 } },
+                h('div', { style: {
+                  width: pct + '%', height: '100%', borderRadius: 3,
+                  background: allDone ? 'linear-gradient(90deg,#4ade80,#22c55e)' : 'linear-gradient(90deg,' + accent + ',#facc15)',
+                  boxShadow: allDone ? '0 0 6px rgba(74,222,128,0.7)' : '0 0 6px rgba(250,204,21,0.5)',
+                  transition: 'width 0.5s ease',
+                } })),
+              h('span', { style: { fontFamily: 'monospace', fontSize: 10, color: '#94a3b8', whiteSpace: 'nowrap' } },
+                doneCount + '/' + rows.length + (inProgress ? ' (+' + inProgress + ')' : '') + ' · ' + pct + '%'),
+              iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
+              iconBtn('export-json', 'Export task log as JSON', exportJson, '{}'),
+              iconBtn('toggle', expanded ? 'Collapse task list' : 'Expand task list', function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
+              iconBtn('close', 'Dismiss this task plan', function() { setDismissed(state.planId); }, '×'),
+            ),
+
+            // Task rows
+            expanded ? h('div', { style: { maxHeight: 240, overflowY: 'auto', padding: '2px 10px 8px', borderTop: '1px solid rgba(148,163,184,0.12)' } },
+              rows.map(function(row, idx) {
+                var deps = row.dependsOn || [];
+                var blockedByPending = deps.some(function(d) {
+                  for (var i = 0; i < rows.length; i++) {
+                    if (rows[i].id === d && rows[i].status !== 'completed') return true;
+                  }
+                  return false;
+                });
+                return h('div', {
+                  key: row.id + '-' + idx,
+                  style: {
+                    display: 'flex', alignItems: 'flex-start', gap: 8,
+                    padding: '4px 2px',
+                    marginLeft: deps.length ? 10 : 0,
+                    borderLeft: deps.length ? '2px solid rgba(96,165,250,0.35)' : '2px solid transparent',
+                    opacity: row.status === 'pending' && blockedByPending ? 0.55 : 1,
+                    transition: 'opacity 0.3s',
+                  },
+                },
+                  h('span', { style: { display: 'flex', paddingTop: 1 } }, statusIcon(row.status)),
+                  h('span', {
+                    style: {
+                      flex: 1, lineHeight: 1.45,
+                      textDecoration: row.status === 'completed' ? 'line-through' : 'none',
+                      color: row.status === 'completed' ? '#64748b' : row.status === 'in_progress' ? '#fde68a' : '#e2e8f0',
+                    },
+                  },
+                    h('span', { style: { fontFamily: 'monospace', fontSize: 10, color: accent, marginRight: 6 } }, row.id),
+                    row.content),
+                  deps.length ? h('span', {
+                    title: 'Depends on: ' + deps.join(', '),
+                    style: { fontFamily: 'monospace', fontSize: 9, color: '#7dd3fc', background: 'rgba(125,211,252,0.1)', border: '1px solid rgba(125,211,252,0.25)', borderRadius: 4, padding: '1px 4px', whiteSpace: 'nowrap', flexShrink: 0 },
+                  }, '⇠ ' + deps.join(',')) : null,
+                  h('span', {
+                    title: 'Estimated effort weight ' + row.weight + '/5',
+                    style: { fontFamily: 'monospace', fontSize: 9, color: '#94a3b8', flexShrink: 0, paddingTop: 2 },
+                  }, '●'.repeat(row.weight)),
+                );
+              })) : null,
+
+            h('style', null,
+              '@keyframes enhance-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.85); } }'),
+          );
+        }
+
+        function EnhancePromptButton(props) {
+          const inputActions = props.inputActions;
+
+          // Session ID for the web route call
+          var sessionId = resolveSessionId(props);
 
           const [loading, setLoading] = React.useState(false);
           const [error, setError] = React.useState(null);
@@ -352,7 +606,19 @@ window.__ModuleLoader__.load({
           }, EnhancePromptButton);
         });
 
-        return dispose;
+        var disposeDock = ctx.slots.inject('conversation.input.dock', function() {
+          return ctx.slots.register({
+            name: 'conversation.input.dock',
+            id: 'enhance-prompt-task-panel',
+            order: 10,
+            label: 'Task Plan panel',
+          }, TaskPanel);
+        });
+
+        return function() {
+          if (typeof dispose === 'function') dispose();
+          if (typeof disposeDock === 'function') disposeDock();
+        };
       },
     };
   },
