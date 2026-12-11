@@ -1,139 +1,199 @@
-# ✨ Enhance Prompt — DeepSeek Harness Plugin
+# ✨ Enhance Prompt + Task Plan — DeepSeek Harness Plugin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.1-blue.svg)](CHANGELOG.md)
+[![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
-AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Transforms your brief prompt into a detailed, technically precise, **context-grounded** prompt before you send it — using the same LLM already configured in your session — and turns it into a **live Task Plan** that tracks the model's progress in real time.
+**🇺🇸 English** | [🇧🇷 Português](README.pt.md)
+
+AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — plus a **live Task Plan** that goes far beyond Roo/Zoo Code's todo list.
+
+- **Enhance Prompt**: transforms your brief prompt into a detailed, technically precise, **context-grounded** prompt using the same LLM already configured in your session.
+- **Task Plan**: every prompt becomes a structured, weighted, dependency-aware task list that updates **in real time** as the model works — and survives app restarts.
 
 ---
 
-## Features
+## Features at a glance
 
-- **✨ One-click enhancement** — neon card button in the composer toolbar (next to Send)
-- **📋 Task Plan with live tracking** — every enhancement generates a structured task list; a panel above the composer marks tasks pending → in progress → completed **in real time** as the model works (folds the model's `todo_write` calls from session events)
-- **Weighted progress bar** — tasks carry an LLM-estimated effort weight (1–5); progress advances by complexity, not task count
-- **Dependency graph chips** — `⇠ T1,T2` chips with indentation; blocked tasks dim until dependencies complete
-- **Smart collapse (D/Q)** — Quick: 3–6 macro tasks, collapsed bar; Deep: 5–12 granular tasks, expanded list
-- **Export** — download the final task log as Markdown or JSON for audit
+### Prompt Enhancement
+- **✨ One-click enhancement** — themed card button in the composer toolbar (next to Send)
 - **Two modes** with visual toggle:
-  - **Deep (D)** 🔵 — Full context grounding: workspace path, conversation history, specific file references, structured output format, acceptance criteria
-  - **Quick (Q)** 🟣 — Fast expansion: clarifies and adds technical detail without context injection
-- **Context-aware** — reads your session's conversation history and workspace to generate **project-specific** enhancements (not generic advice)
-- **Error preservation** — error messages, warnings, and stack traces in your input are preserved **verbatim** in the enhanced output
-- **Slash command** — type `/enhance <text>` directly in the composer
-- **Uses your session's model** — no separate API key needed; inherits provider/model from the composer's model selector
-- **Undo support** — Ctrl+Z restores your original prompt after enhancement
-- **Production hardened** — timeout, rate limiting, body size limits, input sanitization, graceful fallback when the task list is malformed
+  - **Deep (D)** — full context grounding: workspace path, conversation history, specific file references, structured output, acceptance criteria
+  - **Quick (Q)** — fast expansion without context injection
+- **Context-aware** — generates **project-specific** enhancements (actual paths, modules, code), not generic advice
+- **Error preservation** — error messages, warnings, and stack traces in your input are preserved **verbatim** in a marked block
+- **Slash command** — `/enhance <text>` directly in the composer
+- **Uses your session's model** — no separate API key; inherits provider/model from the composer
+- **Undo** — Ctrl+Z restores your original prompt
 
-## UI
+### Task Plan (the part Roo/Zoo Code doesn't have)
+- **📋 Live tracking** — the panel marks tasks `pending → in_progress → completed` in real time by folding the model's `todo_write` calls and the authoritative `todo/write` session events
+- **⚖️ Weighted progress bar** — each task carries an LLM-estimated effort weight (1–5); the bar advances by **complexity**, not task count
+- **⏱️ Time estimates** — per-task `~Xm` estimate and a `~Ym` total in the header
+- **🔗 Dependency chips** — `⇠ T1,T2` chips with indentation; blocked tasks dim until their dependencies complete
+- **🤖 Auto-correction / dynamic branching** — when a tool call fails or the agent errors, a `Debug: ...` task is auto-injected (orange, `auto` chip, max 3 per plan, deduplicated)
+- **🚀 Auto plan on every prompt** — with the toggle ON, sending *any* prompt auto-generates a task plan in the background (~3–5 s), not just when you click ✨
+- **➕ Merge, never replace** — enhancing again **adds** new tasks to the existing plan (dedup by content); only the model's own `todo_write` updates or the explicit **Clear** button can remove tasks
+- **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
+- **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
+- **🎨 Theme-aware** — every color uses DSH theme tokens (`--dsw-alias-*`); the plugin follows the applied light/dark theme with zero hardcoded colors
+- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live) or floating vertical: left/right × top/bottom
+- **📤 Export** — download the task log as **Markdown** or **JSON** (statuses, weights, estimates, dependencies, timestamps)
+- **🗑️ Safe clear** — the ⌫ button asks for confirmation before wiping the plan and stopping the agent
 
-The plugin renders a **neon-glow card** in the composer's right toolbar:
+---
+
+## The Task Plan in detail
+
+### How a plan is created
+
+1. You type a prompt and click **✨** (or just send it, with the toggle ON).
+2. The Host asks the LLM to produce the enhanced prompt **plus** a structured block:
+   ```
+   <task_list>
+   {"tasks":[{"id":"T1","content":"...","weight":3,"estimate":20,"dependsOn":["T1"]}]}
+   </task_list>
+   ```
+3. The block is parsed and stripped; the enhanced prompt gains a `## Task Management` section instructing the executing model to maintain that exact list with DSH's built-in `todo_write` tool (whole-list replacement, at most one `in_progress`).
+4. The panel appears and starts polling the Host every 1.5 s.
+
+### How live tracking works
 
 ```
-┌──────────────┐
-│  [D]   ✨   │   ← Deep mode: blue neon glow
-└──────────────┘
-
-┌──────────────┐
-│  [Q]   ✨   │   ← Quick mode: purple neon glow
-└──────────────┘
+model calls todo_write ──> tool/call event (instant mirror)
+                         └> todo/write event (committed snapshot)
+                                    │
+              Host listener folds statuses into per-session state
+                                    │
+              GET /plugin/enhance-prompt?session=<id>  (1.5 s poll)
+                                    │
+              Panel: ○ pending → ● in_progress → ✓ completed
 ```
 
-- **D/Q button**: toggles between Deep and Quick enhancement modes
-- **✨ button**: triggers the enhancement (yellow glowing sparkle icon)
-- **Hover**: scale effect + yellow tint on the sparkle
-- **Loading**: spinner animation on the sparkle icon
-- **Disabled**: dimmed when the composer is empty
+- **Two event sources**: `tool/call` (fires at call time — snappy UI) and `todo/write` (the authoritative committed snapshot from `@deepseek-ai/dsh-tool-todo`).
+- **Auto-correction**: failed `tool/call` events (`isError`, `status:'error'`, `result.error`) and `agent/error` events inject pending `Debug: ...` tasks so the plan branches around failures automatically.
+- **Graceful fallback**: if the LLM produces no valid `<task_list>` (trivial question, malformed JSON), you get the classic enhance-only behavior — the UI never breaks.
+
+### Merge semantics
+
+| Action | Effect |
+|---|---|
+| Enhance / send prompt while a plan exists | New tasks are **appended** (dedup by content); existing tasks keep their status |
+| Model updates via `todo_write` | The model's list is authoritative; it may complete, reorder, or prune tasks |
+| Error during execution | `Debug: ...` task auto-injected (max 3, deduplicated) |
+| ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent |
+
+### Persistence
+
+State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
+
+- Debounced (500 ms) **atomic writes** (tmp file + rename), final flush on plugin unload
+- Versioned schema (`version: 1`); unreadable/corrupt files start fresh instead of crashing
+- 7-day retention, pruned to the 50 most recent sessions
+- Close the app, reopen it — your tasks come back exactly where they stopped
+
+---
+
+## UI guide
+
+### Composer card
+
+```
+┌─────────────────────┐
+│ [D]  ✨  [✓tasks]   │   ← theme-colored card (brand-primary glow)
+└─────────────────────┘
+```
+
+| Control | Action |
+|---|---|
+| **D / Q** | Toggle Deep ↔ Quick enhancement mode |
+| **✨** | Enhance the current draft (spinner while working; click again to cancel) |
+| **✓ (checklist)** | Task Plan ON (green) / OFF (gray) — persisted |
+
+### Task Plan panel
+
+```
+✦ Task Plan ●LIVE ▾ [████████████░░] 5/9+1 · 62% · ~95m  [▁][⌫][MD][{}][×]
+  ✓ T1 Setup project structure                    ~5m  ●●
+  ● T2 Implement CRUD routes               ⇠T1   ~30m ●●●●
+  ○ T3 Add validation                      ⇠T2   ~20m ●●●
+  ○ T4 Debug: fix failing edit call  [auto]            ●
+```
+
+| Element | Meaning |
+|---|---|
+| `●LIVE` / `PLAN` | Green pulse = statuses come from the model's real `todo_write`; `PLAN` = generated plan, not yet executed |
+| `▾ / ▸` | Expand/collapse (alone on the left) |
+| Progress bar | **Weighted** by task complexity; green when 100% |
+| `5/9+1` | completed/total (+in-progress) |
+| `~95m` | Sum of time estimates |
+| `▁ ◢ ◥ ◤ ◣` | Cycle panel position: bottom / right-bottom / right-top / left-top / left-bottom (persisted) |
+| `⌫` | Clear all tasks — **asks for confirmation**, then stops the agent |
+| `MD` / `{}` | Export task log as Markdown / JSON |
+| `×` | Dismiss the panel until the next plan update |
+| `⇠T1` | Dependency chip (task blocked until T1 completes) |
+| `[auto]` | Task auto-injected by error detection |
+| `●●●` | Effort weight (1–5) |
+
+---
 
 ## Installation
 
-### Option 1: From GitHub (local directory)
+### Option 1: Plugin Market (Discover tab)
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
-   ```
-
-2. Open DeepSeek Harness → **Settings** → **Plugins** → **Add plugin**
-
-3. Select the cloned directory (`dsh-enhance-prompt/`)
-
-4. The plugin activates immediately. **Refresh the page** (Ctrl+R) if the button doesn't appear.
-
-### Option 2: From Plugin Market (Discover tab)
-
-1. Open DeepSeek Harness → **Settings** → **Plugins**
-2. Add this index URL:
+1. DeepSeek Harness → **Settings** → **Plugins** → add this index URL:
    ```
    https://raw.githubusercontent.com/diegosouzacdv/dsh-enhance-prompt/master/market-index.json
    ```
-3. The plugin appears in the **Discover** tab — click **Install**
+2. Open the **Discover** tab → **Enhance Prompt + Task Plan** → **Install**
 
-### Option 3: From npm (when published)
+### Option 2: From GitHub (local directory)
+
+```bash
+git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
+```
+Then **Settings** → **Plugins** → **Add plugin** → select the cloned directory. Refresh the page (Ctrl+R) if the button doesn't appear.
+
+### Option 3: From npm
 
 ```bash
 dsh plugin install @diegosouzacdv/dsh-enhance-prompt
 ```
 
+---
+
 ## Usage
 
-1. Type your prompt in the composer (e.g., "procurar bug no mcp")
-2. Click the **✨** button (or type `/enhance <text>`)
-3. Review the enhanced prompt in the composer — edit if needed
-4. Send as usual
+1. Type your prompt in the composer (e.g., "fix the login bug")
+2. Click **✨** — or just send it with the Task Plan toggle ON
+3. Review the enhanced prompt — edit if needed — and send
+4. Watch the **Task Plan** panel track the model's progress live
+5. Export with **MD** / **{}** when done; **⌫** to cancel everything
 
-### Mode Toggle
+### Mode toggle
 
-Click the **D/Q** button to switch modes:
+| Mode | Behavior | Best for |
+|------|----------|----------|
+| **Deep (D)** | Injects workspace + conversation context; 5–12 granular tasks with dependencies | Complex tasks, debugging, investigations |
+| **Quick (Q)** | Fast expansion, no context; 3–6 macro tasks | Simple clarifications, quick rewrites |
 
-| Mode | Glow | Behavior | Best for |
-|------|------|----------|----------|
-| **Deep (D)** | 🔵 Blue | Injects workspace + conversation context, generates structured output with file references | Complex tasks, debugging, investigations |
-| **Quick (Q)** | 🟣 Purple | Fast expansion without context injection | Simple clarifications, quick rewrites |
+---
 
-## How It Works
+## HTTP API (Host web route)
 
-```
-┌─────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│   Browser    │     │   DSH Host       │     │   LLM Provider  │
-│  (Client)    │     │  (Web Route)     │     │  (your model)   │
-└──────┬──────     └────────┬─────────┘     └────────┬────────┘
-       │                     │                        │
-       │  1. Read draft      │                        │
-       │  (MutationObserver) │                        │
-       │                     │                        │
-       │  2. POST /plugin/   │                        │
-       │     enhance-prompt  │                        │
-       │────────────────────>│                        │
-       │                     │  3. Resolve agent      │
-       │                     │     + model selection  │
-       │                     │                        │
-       │                     │  4. Build context      │
-       │                     │     (workspace + conv) │
-       │                     │                        │
-       │                     │  5. Stream LLM call    │
-       │                     │───────────────────────>│
-       │                     │                        │
-       │                     │  6. Stream response    │
-       │                     │<───────────────────────│
-       │                     │                        │
-       │  7. JSON response   │                        │
-       │<────────────────────│                        │
-       │                     │                        │
-       │  8. setDraft(text)  │                        │
-       │  (replace composer) │                        │
-       │                     │                        │
-```
+All routes live under `/plugin/enhance-prompt`:
 
-### Deep Mode Context Injection
+| Method | Purpose | Body / Query | Response |
+|---|---|---|---|
+| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev }` |
+| `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt }` or `{ planId: null }` |
+| `PATCH` | Report the Task Plan toggle preference | `{ sessionId, taskPlan }` | `{ ok: true }` |
+| `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared }` |
 
-In Deep mode, the plugin injects two context blocks before the user's prompt:
+Security: JSON-only bodies (415), 100 KB cap (413), 3 s rate limit on enhancement, 120 s LLM timeout, input sanitization, CORS headers, 409 when no session is available.
 
-1. **Workspace context**: current working directory, session workspace path
-2. **Conversation context**: last N messages (user + assistant) from the session log
-
-The system prompt instructs the LLM to **ground** the enhancement in this context — referencing actual file paths, module names, and code structures instead of generating generic advice.
+---
 
 ## Configuration
 
@@ -142,129 +202,117 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
 ```yaml
 - insert:
     - id: enhance-prompt
-      name: '@local/enhance-prompt'
+      name: '@diegosouzacdv/dsh-enhance-prompt'
       config:
-        detailLevel: deep        # 'quick' or 'deep' (default: deep)
+        detailLevel: deep        # 'quick' | 'deep' (default: deep)
         provider: ''             # LLM provider override (empty = session default)
         model: ''                # LLM model override (empty = session default)
-        includeContext: true     # Include conversation history (deep mode only)
-        maxContextMessages: 10   # Max recent messages as context (default: 10)
-        systemPrompt: ''         # Override system prompt (empty = built-in)
+        includeContext: true     # conversation+workspace context (deep mode only)
+        maxContextMessages: 10   # max recent messages as context
+        systemPrompt: ''         # override the system prompt (empty = built-in)
 ```
-
-### Config Reference
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `detailLevel` | `string` | `"deep"` | `"deep"` = full context grounding; `"quick"` = fast expansion |
-| `provider` | `string` | `""` | LLM provider override (empty = use session's current provider) |
-| `model` | `string` | `""` | LLM model override (empty = use session's current model) |
+| `provider` | `string` | `""` | LLM provider override (empty = session's current provider) |
+| `model` | `string` | `""` | LLM model override (empty = session's current model) |
 | `includeContext` | `boolean` | `true` | Include conversation + workspace context (deep mode only) |
-| `maxContextMessages` | `number` | `10` | Maximum recent messages to include as context |
-| `systemPrompt` | `string` | `""` | Custom system prompt (empty = use built-in Deep/Quick prompts) |
+| `maxContextMessages` | `number` | `10` | Maximum recent messages as context |
+| `systemPrompt` | `string` | `""` | Custom system prompt (empty = built-in Deep/Quick prompts) |
 
-## Production Limits & Security
+Client-side preferences (Task Plan toggle, panel position) are stored in the browser's `localStorage`.
 
-| Protection | Value | Behavior |
-|------------|-------|----------|
-| Max prompt length | 10,000 chars | Truncated with `…[truncated]` marker |
-| Max HTTP body | 100 KB | HTTP 413 response |
-| LLM timeout | 120 seconds | Abort with clear error message |
-| Rate limiting | 1 req / 3 seconds | "Rate limited" error with wait time |
-| Content-Type | `application/json` required | HTTP 415 for wrong type |
-| CORS | `Allow-Origin: *`, `POST, OPTIONS` | Preflight handled |
-| Input sanitization | Trim + length cap | Empty input rejected |
-| No session | HTTP 409 | Clear "open a session first" message |
+---
 
-## Comparison: Enhance Prompt vs ZooCode (RooCode)
+## Comparison: vs Zoo Code / Roo Code
 
-| Aspect | ZooCode | This Plugin |
-|--------|---------|-------------|
-| Enhancement prompt | 1 generic line | 15-rule structured system prompt |
-| Context awareness | Optional, last 10 msgs | **Default on**, workspace + conversation |
-| Project specificity | Generic (any project) | **Grounded** in actual files, modules, paths |
-| Error preservation | Not handled | **Verbatim** preservation in marked block |
-| Modes | Single | **Deep** (context) + **Quick** (fast) |
-| LLM integration | Separate provider config | Uses **session's current model** |
-| Access | Button only | Button + `/enhance` slash command |
-| Undo | Ctrl+Z | Ctrl+Z (native Lexical) |
+| Aspect | Zoo/Roo Code | This Plugin |
+|--------|--------------|-------------|
+| Task list trigger | AI decides / manual request | **Every prompt** (toggle ON) or ✨ click |
+| Status tracking | AI-managed, approval dialogs | **Real-time** fold of `todo_write` + `todo/write` events |
+| Task shape | Flat `{content, status}` | **Weighted** (1–5) + **time estimates** + **dependencies** |
+| Progress | Task count | **Weighted by complexity** |
+| Dependencies | None | `dependsOn` graph with blocked-task dimming |
+| Error handling | None | **Auto-injected Debug tasks** on tool/agent failures |
+| Re-planning | AI replaces the list | **Merge** — new tasks accumulate; only the model or explicit Clear removes |
+| Scope | Single chat | **Strict per-session isolation** |
+| Persistence | Session only | **Durable JSON** — survives restarts (7-day retention) |
+| Export | None | **Markdown + JSON** audit logs |
+| UI placement | Chat-embedded | 5 positions, theme-aware, collapsible |
+| Prompt enhancement | Generic expansion | **Context-grounded**, 15-rule system prompt, error preservation |
+| LLM | Separate provider config | **Session's current model** |
+
+---
 
 ## Architecture
 
 ```
 enhance-prompt/
-├── index.js              # Host: /enhance command + web route + LLM streaming
-├── client.js             # Client: neon card UI + MutationObserver + fetch
+├── index.js              # Host: command + web routes + LLM streaming + event listeners + persistence
+├── client.js             # Client: composer card + Task Plan panel (React, theme tokens)
 ├── package.json          # Bundle manifest (dsh.bundle + dsh.client)
-├── cordis.patch.yml      # Plugin registration in the profile
+├── cordis.patch.yml      # Plugin registration
 ├── market-index.json     # Plugin Market index (format 1)
-├── PUBLISHING.md         # Guide for npm + market publication
-├── README.md             # This file
+├── README.md             # English docs (this file)
+├── README.pt.md          # Portuguese docs
 ├── CHANGELOG.md          # Version history
+├── PUBLISHING.md         # npm + market publication guide
 ├── LICENSE               # MIT
-├── .gitignore            # Protection against accidental secret commits
-├── icon.svg              # Plugin icon (blue sparkles)
+├── icon.svg              # Plugin icon
 ├── locale/
-│   ├── en.json           # English metadata + UI labels
-│   └── pt.json           # Portuguese metadata + UI labels
+│   ├── en.json           # English metadata
+│   └── pt.json           # Portuguese metadata
 └── docs/
     └── DETAIL.md         # Plugin Manager detail page
 ```
 
 ### Host (`index.js`)
 
-- Registers `/enhance` slash command via `ctx.commands`
-- Registers `POST /plugin/enhance-prompt` web route via `ctx.webServer`
-- Core `enhanceText()` function:
-  - Sanitizes input (trim + length cap)
-  - Rate limits (3s cooldown)
-  - Resolves provider/model from agent's session
-  - Builds context (workspace + conversation history)
-  - Streams LLM response with 120s timeout
-  - Returns enhanced text
+- `/enhance` slash command (`ctx.commands`)
+- Web routes: `POST`/`GET`/`PATCH`/`DELETE /plugin/enhance-prompt` (`ctx.webServer`)
+- `enhanceText()` — sanitization, rate limiting, model resolution, context building, streamed LLM call, `<task_list>` parsing with graceful fallback
+- Event listeners (`ctx.on`):
+  - `session/event` → `tool/call` (todo_write mirror + failed-call detection), `todo/write` (authoritative snapshot), `user/message` (auto plan)
+  - `agent/error` → auto Debug task injection
+- Durable state: `todoState` + `taskPlanPrefs` Maps, debounced atomic JSON persistence in the profile directory
 
 ### Client (`client.js`)
 
-- Registers React component in `conversation.input.right` slot
-- MutationObserver watches the Lexical editor for draft changes
-- Reads draft from DOM on button click
-- Sends `POST /plugin/enhance-prompt` with text + sessionId + detailLevel
-- Resilient JSON parsing (text → parse with error handling)
-- Sets enhanced text via `inputActions.setDraft()`
+- `conversation.input.right` slot — the composer card (D/Q, ✨, Task Plan toggle)
+- `conversation.composer.dock` slot — the Task Plan panel (full-width row below the composer info, width measured live from the input card via ResizeObserver; side layouts portal to `document.body`)
+- Session identity via the slot's `inject: sessionId => props` hook
+- All styling through DSH theme tokens (`--dsw-alias-*`) + `color-mix()`
+
+---
 
 ## Troubleshooting
 
 | Problem | Solution |
 |---------|----------|
-| Button doesn't appear | Refresh page (Ctrl+R). Check plugin is enabled in Settings → Plugins |
+| Button doesn't appear | Refresh the page (Ctrl+R); check the plugin is enabled in Settings → Plugins |
 | "No LLM provider/model configured" | Select a model in the composer's model selector |
 | "No active session found" | Open a workspace/session first |
-| "Rate limited" | Wait 3 seconds between enhancements |
-| "LLM request timed out" | Model took >2 min. Try Quick mode or a faster model |
-| "Server returned invalid response" | Check Host logs. Try again |
-| Enhanced text is generic | Ensure Deep mode (D). Check session has conversation history |
+| "Rate limited" | Wait 3 s between manual enhancements (auto plans bypass this) |
+| "LLM request timed out" | Model took >2 min — try Quick mode or a faster model |
+| Panel shows another session's plan | Shouldn't happen (strict isolation) — refresh the page |
+| Tasks lost after restart | Check `<profile>/enhance-prompt-state.json` exists and is writable |
+| Host code changes not applied | Host modules are cached — restart the app (client changes only need F5) |
 | "cannot get required service" | Reinstall the plugin (Remove → Add plugin) |
 
 ## Development
 
 ```bash
-# Clone and install as linked directory
 git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
-# Then: DSH → Settings → Plugins → Add plugin → select directory
+# DSH → Settings → Plugins → Add plugin → select the directory
 
-# After editing Host code (index.js):
-# Plugins → Remove → Add plugin → select directory
-
-# After editing Client code (client.js):
-# Usually picked up by HMR; refresh page if not
+# After editing index.js (Host): restart the app (ESM cache)
+# After editing client.js (Client): F5
 ```
 
 ## Publishing
 
-See [PUBLISHING.md](PUBLISHING.md) for:
-- Plugin Market index setup (Discover tab)
-- npm publication steps
-- Config schema activation (schemastery)
+See [PUBLISHING.md](PUBLISHING.md). `npm run release` auto-bumps the patch version, publishes, commits, and pushes.
 
 ## License
 
