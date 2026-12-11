@@ -235,7 +235,7 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
         autoPlan: smart          # 'smart' | 'always' | 'off'
         autoPlanDetailLevel: quick # 'quick' | 'deep'
         autoPlanMinChars: 40     # smart: minimum prompt length
-        autoPlanMaxPerHour: 12   # per session (0 = unlimited)
+        autoPlanMaxPerHour: 30   # per session (0 = unlimited)
         autoPlanProvider: ''     # cheaper provider/model for auto plans (empty = session model)
         autoPlanModel: ''
         reasoningEffort: lowest  # 'lowest' | 'default' | a model effort id
@@ -257,7 +257,7 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
 | `autoPlan` | `string` | `"smart"` | `smart` = only prompts that can use a plan; `always` = every direct prompt of 8+ chars; `off` = never |
 | `autoPlanDetailLevel` | `string` | `"quick"` | Context for auto plans (`quick` = none) |
 | `autoPlanMinChars` | `number` | `40` | `smart`: shorter prompts are skipped |
-| `autoPlanMaxPerHour` | `number` | `12` | Auto plans per session per hour; `0` = unlimited |
+| `autoPlanMaxPerHour` | `number` | `30` | Auto plans per session per hour; `0` = unlimited |
 | `autoPlanProvider` / `autoPlanModel` | `string` | `""` | Route used for auto plans (empty = session model) |
 | `reasoningEffort` | `string` | `"lowest"` | Reasoning effort for plugin calls: the least the model offers, `default` (model default) or an effort id |
 | `maxOutputTokens` / `autoPlanMaxOutputTokens` | `number` | `4096` / `1536` | Output caps (never above the model's own default cap) |
@@ -283,7 +283,7 @@ The plugin spends tokens of **your session's model** on its own calls. Estimates
 | `## Task Management` in your prompt | +~250 | n/a | stays in history until compaction |
 | `todo_write` by the model | n/a | ~25 per task per call | the tool replaces the whole list; the plugin asks for batched updates |
 
-Built-in controls (all in `cordis.patch.yml`): the **lowest reasoning effort** the model offers, an **output cap** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), plan-only auto calls (no rewritten prompt is generated), one call at a time per session, a 12/hour cap, and cancellation that really stops the LLM call. The panel header shows `⚡` with the tokens these calls used (provider-reported). **These calls are not counted by DSH's session token meter**, which only reads `assistant/message` usage, so use the `⚡` counter. Set `autoPlan: off` to disable background plans entirely.
+Built-in controls (all in `cordis.patch.yml`): the **lowest reasoning effort** the model offers, an **output cap** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), plan-only auto calls (no rewritten prompt is generated), one call at a time per session, a 30/hour cap, and cancellation that really stops the LLM call. The panel header shows `⚡` with the tokens these calls used (provider-reported). **These calls are not counted by DSH's session token meter**, which only reads `assistant/message` usage, so use the `⚡` counter. Set `autoPlan: off` to disable background plans entirely.
 
 ## Comparison: vs Zoo Code / Roo Code
 

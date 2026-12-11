@@ -235,7 +235,7 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
         autoPlan: smart          # 'smart' | 'always' | 'off'
         autoPlanDetailLevel: quick # 'quick' | 'deep'
         autoPlanMinChars: 40     # smart: tamanho mínimo do prompt
-        autoPlanMaxPerHour: 12   # por sessão (0 = sem limite)
+        autoPlanMaxPerHour: 30   # por sessão (0 = sem limite)
         autoPlanProvider: ''     # provider/modelo mais barato para auto-planos (vazio = modelo da sessão)
         autoPlanModel: ''
         reasoningEffort: lowest  # 'lowest' | 'default' | id de esforço do modelo
@@ -257,7 +257,7 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
 | `autoPlan` | `string` | `"smart"` | `smart` = só prompts que podem usar um plano; `always` = todo prompt direto de 8+ caracteres; `off` = nunca |
 | `autoPlanDetailLevel` | `string` | `"quick"` | Contexto dos auto-planos (`quick` = nenhum) |
 | `autoPlanMinChars` | `number` | `40` | `smart`: prompts menores são ignorados |
-| `autoPlanMaxPerHour` | `number` | `12` | Auto-planos por sessão por hora; `0` = sem limite |
+| `autoPlanMaxPerHour` | `number` | `30` | Auto-planos por sessão por hora; `0` = sem limite |
 | `autoPlanProvider` / `autoPlanModel` | `string` | `""` | Rota usada nos auto-planos (vazio = modelo da sessão) |
 | `reasoningEffort` | `string` | `"lowest"` | Esforço de raciocínio das chamadas do plugin: o menor que o modelo oferece, `default` (padrão do modelo) ou um id de esforço |
 | `maxOutputTokens` / `autoPlanMaxOutputTokens` | `number` | `4096` / `1536` | Tetos de saída (nunca acima do teto padrão do próprio modelo) |
@@ -283,7 +283,7 @@ O plugin gasta tokens do **modelo da sua sessão** nas próprias chamadas. Estim
 | `## Task Management` no seu prompt | +~250 | n/a | fica no histórico até a compactação |
 | `todo_write` pelo modelo | n/a | ~25 por task por chamada | a tool substitui a lista inteira; o plugin pede atualizações em lote |
 
-Controles embutidos (todos no `cordis.patch.yml`): o **menor esforço de raciocínio** que o modelo oferece, **teto de saída** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), chamadas de auto-plano só de plano (sem reescrever o prompt), uma chamada por vez por sessão, limite de 12/hora e cancelamento que realmente para a chamada ao LLM. O header do painel mostra `⚡` com os tokens dessas chamadas (reportados pelo provedor). **Essas chamadas não entram no medidor de tokens da sessão do DSH**, que só lê o uso de `assistant/message`; use o contador `⚡`. Com `autoPlan: off` os planos em background ficam desligados.
+Controles embutidos (todos no `cordis.patch.yml`): o **menor esforço de raciocínio** que o modelo oferece, **teto de saída** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), chamadas de auto-plano só de plano (sem reescrever o prompt), uma chamada por vez por sessão, limite de 30/hora e cancelamento que realmente para a chamada ao LLM. O header do painel mostra `⚡` com os tokens dessas chamadas (reportados pelo provedor). **Essas chamadas não entram no medidor de tokens da sessão do DSH**, que só lê o uso de `assistant/message`; use o contador `⚡`. Com `autoPlan: off` os planos em background ficam desligados.
 
 ## Comparação: vs Zoo Code / Roo Code
 

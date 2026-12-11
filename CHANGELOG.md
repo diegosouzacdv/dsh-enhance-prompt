@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Cost, cancellation and security audit of the enhance flow against the DSH 44.7.0 source.
 
 ### Cost (token usage)
-- **Smart auto plan** (`autoPlan: smart`, default): only substantial direct prompts (40+ chars), never confirmations or slash commands, never while a plan is running or waiting; one call at a time per session and a 12/hour cap (`autoPlanMaxPerHour`). `always` and `off` are available
+- **Smart auto plan** (`autoPlan: smart`, default): only substantial direct prompts (40+ chars), never confirmations or slash commands, never while a plan is running or waiting; one call at a time per session and a 30/hour cap (`autoPlanMaxPerHour`). `always` and `off` are available
 - **Plan-only auto calls**: a dedicated planner prompt (no rewritten prompt is generated), Quick context by default and a small output cap — about 0.5–0.6k tokens (≈0.35k in + ≈0.2k out) instead of ~4.6k per message
 - **Lowest reasoning effort + output cap** on every plugin call, resolved with `llm.prepareCall` and the model's own metadata (`reasoningEffort`, `maxOutputTokens`, `autoPlanMaxOutputTokens`, `temperature`); falls back to a plain stream when the controls are rejected
 - Budgeted Deep context (`maxContextChars`, default 4,000; user messages 600 chars, assistant 300), smaller default plans (3–5 / 5–8 tasks) and `todo_write` guidance that asks for batched updates

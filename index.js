@@ -254,7 +254,7 @@ export function apply(ctx, config) {
   const autoPlanMode = ['off', 'smart', 'always'].includes(config.autoPlan) ? config.autoPlan : 'smart'
   const autoPlanDetail = config.autoPlanDetailLevel === 'deep' ? 'deep' : 'quick'
   const autoPlanMinChars = Math.max(8, posInt(config.autoPlanMinChars, 40))
-  const autoPlanMaxPerHour = Number.isFinite(config.autoPlanMaxPerHour) ? Math.max(0, Math.floor(config.autoPlanMaxPerHour)) : 12 // 0 = unlimited
+  const autoPlanMaxPerHour = Number.isFinite(config.autoPlanMaxPerHour) ? Math.max(0, Math.floor(config.autoPlanMaxPerHour)) : 30 // 0 = unlimited
   const maxOutputTokens = posInt(config.maxOutputTokens, 4096)
   const autoPlanMaxOutputTokens = posInt(config.autoPlanMaxOutputTokens, 1536)
   // 'lowest' (default) = least reasoning the model offers; 'default' = leave the model's default; or an explicit effort id.
