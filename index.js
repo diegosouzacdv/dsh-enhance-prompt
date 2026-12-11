@@ -481,6 +481,14 @@ export function apply(ctx, config) {
             const url = new URL(req.url || '/', 'http://localhost')
             const sid = url.searchParams.get('session')
             const cleared = sid ? todoState.delete(sid) : false
+            // Best-effort: stop the agent's running work for this session.
+            try {
+              const agent = sid ? agents.get(sid) : null
+              const stopFn = agent?.stop || agent?.interrupt
+              if (typeof stopFn === 'function') {
+                stopFn.call(agent, 'Task Plan cancelled by user')
+              }
+            } catch { /* ignore — stopping is best-effort */ }
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ cleared }))
             return

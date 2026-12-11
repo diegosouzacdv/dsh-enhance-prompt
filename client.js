@@ -290,6 +290,15 @@ window.__ModuleLoader__.load({
           }
 
           function clearAll() {
+            var ok = false;
+            try {
+              ok = window.confirm(
+                'Apagar TODAS as tasks desta sessão?\n\n' +
+                'Isso cancela o plano atual e tenta parar o trabalho do agente.\n' +
+                'Esta ação não pode ser desfeita.'
+              );
+            } catch (e) { ok = false; }
+            if (!ok) return;
             fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
               .catch(function() { /* ignore */ });
             setState(null);
@@ -399,7 +408,7 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], 'var(--dsw-alias-brand-primary)'),
-              iconBtn('clear', 'Clear all tasks (cancel this development)', clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
+              iconBtn('clear', 'Clear all tasks and stop the agent (asks for confirmation)', clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
               iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
               iconBtn('export-json', 'Export task log as JSON', exportJson, '{}'),
               iconBtn('close', 'Dismiss this task plan', function() { setDismissedRev(state.rev); }, '×'),
