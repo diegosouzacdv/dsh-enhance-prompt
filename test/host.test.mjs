@@ -12,13 +12,21 @@ let fakeNow = Date.now()
 Date.now = () => (fakeNow += 1)
 const { apply } = await import('../index.js')
 
+const PLAN = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Create the schema","weight":3,"estimate":10,"dependsOn":[]},{"id":"T2","content":"Write the routes","weight":2,"estimate":20,"dependsOn":["T1"]}]}</task_list>'
+const LONG = 'please build the whole api with authentication, validation and tests included'
+
 /** Build a fake ctx; returns helpers to drive events and HTTP calls. */
-function harness({ planText, sessions = {} } = {}) {
+function harness({ planText, sessions = {}, config = {}, stream, prepareCall, profile } = {}) {
+  // Every harness gets its own profile dir (no state leaks between tests) unless one is passed.
+  const profileDir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'ep-profile-'))
+  process.env.DSH_PROFILE_DIR = profileDir
   const listeners = {}
   const cancelled = []
   const interrupted = []
   const llmCalls = []
+  const prepared = []
   let contextProvider = null
+  let commandHandler = null
   const agentsById = new Map()
   const addAgent = (id, extra = {}) => {
     const agent = {
@@ -32,31 +40,32 @@ function harness({ planText, sessions = {} } = {}) {
     return agent
   }
   let handler = null
+  const defaultStream = (opts) => {
+    const text = planText || PLAN
+    return (async function* () {
+      yield { type: 'text-delta', text }
+      yield { type: 'finish' }
+    })()
+  }
   const ctx = {
     llm: {
-      stream(opts) {
-        llmCalls.push(opts)
-        const text = planText || 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Create the schema","weight":3,"estimate":10,"dependsOn":[]},{"id":"T2","content":"Write the routes","weight":2,"estimate":20,"dependsOn":["T1"]}]}</task_list>'
-        return (async function* () {
-          yield { type: 'text-delta', text }
-          yield { type: 'finish' }
-        })()
-      },
+      stream(opts) { llmCalls.push(opts); return (stream || defaultStream)(opts) },
+      ...(prepareCall ? { prepareCall: async (cfg, signal, configure) => prepareCall(cfg, signal, configure, prepared, llmCalls, stream || defaultStream) } : {}),
     },
     agents: { get: (id) => agentsById.get(id), list: () => [...agentsById.values()] },
-    commands: { register: () => () => {} },
+    commands: { register: (d) => { commandHandler = d.handler; return () => {} } },
     webServer: { register: (r) => { handler = r.handler; return () => {} } },
     workingDirectory: { get: () => '/proj' },
     subagents: { interrupt: (id, auth) => interrupted.push([id, auth]), namesOf: (a) => ({ self: 'name-' + a.id }) },
     systemPrompt: { context: (c) => { contextProvider = c; return () => {} } },
     on(name, fn) { (listeners[name] ||= []).push(fn); return () => {} },
   }
-  const dispose = apply(ctx, {})
+  const dispose = apply(ctx, config)
   const emit = (name, ...args) => { for (const fn of listeners[name] || []) fn(...args) }
   const sessionEvent = (sid, type, data) => emit('session/event', { id: sid }, { type, data })
 
-  async function http(method, url, body) {
-    if (method === 'POST') fakeNow += 4000
+  async function http(method, url, body, { peer = { principal: { kind: 'owner' } }, advance = true, onRes } = {}) {
+    if (method === 'POST' && advance) fakeNow += 4000
     const res = { status: 0, headers: {}, body: '' }
     const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))]
     const req = {
@@ -64,20 +73,27 @@ function harness({ planText, sessions = {} } = {}) {
       headers: { 'content-type': 'application/json', 'content-length': String(chunks[0]?.length || 0) },
       async *[Symbol.asyncIterator]() { for (const c of chunks) yield c },
     }
+    const closeListeners = []
     const out = {
-      setHeader() {}, headersSent: false,
+      writableEnded: false, headersSent: false,
+      setHeader(k, v) { res.headers[k] = v },
       writeHead(s) { res.status = s; this.headersSent = true },
-      end(b) { res.body = b || '' },
+      end(b) { res.body = b || ''; this.writableEnded = true },
+      on(ev, fn) { if (ev === 'close') closeListeners.push(fn) },
+      off() {},
     }
-    await handler(req, out)
-    return { status: res.status, json: res.body ? JSON.parse(res.body) : null }
+    if (onRes) onRes(out, () => closeListeners.forEach((fn) => fn()))
+    await handler(req, out, peer)
+    return { status: res.status, headers: res.headers, json: res.body ? JSON.parse(res.body) : null }
   }
   const get = (sid, extra = '') => http('GET', `/plugin/enhance-prompt?session=${sid}${extra}`)
-  return { ctx, dispose, emit, sessionEvent, http, get, addAgent, cancelled, interrupted, llmCalls, getContext: () => contextProvider }
+  return { profileDir, ctx, dispose, emit, sessionEvent, http, get, addAgent, cancelled, interrupted, llmCalls, prepared, getContext: () => contextProvider, runCommand: (input, signal) => commandHandler({ agent: agentsById.get('s1'), rawInput: input }, signal) }
 }
 
 const todoWrite = (h, sid, todos) => h.sessionEvent(sid, 'todo/write', { todos })
 const T = (content, status = 'pending') => ({ content, status })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const userMsg = (h, sid, text, kind = 'user') => h.sessionEvent(sid, 'user/message', { content: [{ type: 'text', text }], source: { kind } })
 
 test('tool/call todo_write does NOT mirror (only committed todo/write counts)', async () => {
   const h = harness()
@@ -109,7 +125,6 @@ test('plan metadata sticks to todos, including reworded ones', async () => {
   todoWrite(h, 's1', [T('Create the schema', 'in_progress'), T('Write the routes')])
   let rows = (await h.get('s1')).json.rows
   assert.deepEqual(rows.map((r) => [r.id, r.weight, r.dependsOn.join()]), [['T1', 3, ''], ['T2', 2, 'T1']])
-  // model rewords task 2 (fuzzy match) and later reorders: link must survive
   todoWrite(h, 's1', [T('Create the schema', 'completed'), T('Write all the routes', 'in_progress')])
   rows = (await h.get('s1')).json.rows
   assert.deepEqual(rows.map((r) => [r.id, r.weight]), [['T1', 3], ['T2', 2]])
@@ -130,30 +145,258 @@ test('failures come from tool/result; aborts and todo_write are ignored', async 
   const rows = (await h.get('s1')).json.rows
   assert.deepEqual(rows.map((r) => r.content), ['Work', 'Debug: fix failing edit_file call'])
   assert.equal(rows[1].auto, true)
-  // the auto flag survives the model's next committed list when it keeps the task
   todoWrite(h, 's1', [T('Work', 'completed'), T('Debug: fix failing edit_file call', 'in_progress')])
   assert.equal((await h.get('s1')).json.rows[1].auto, true)
 })
 
-test('auto plan ignores injected context; direct prompts plan and reach the model via systemPrompt.context', async () => {
+test('auto plan: direct long prompt plans with a PLAN-ONLY call; injected context never does', async () => {
   const h = harness()
   h.addAgent('s1')
   await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
   const before = h.llmCalls.length
-  h.sessionEvent('s1', 'user/message', { content: [{ type: 'text', text: 'file changed notice here' }], source: { kind: 'file-change' } })
-  await new Promise((r) => setTimeout(r, 30))
+  userMsg(h, 's1', 'file changed notice here that is long enough to pass the length filter', 'file-change')
+  await sleep(30)
   assert.equal(h.llmCalls.length, before)
-  h.sessionEvent('s1', 'user/message', { content: [{ type: 'text', text: 'please build the whole api' }], source: { kind: 'user' } })
-  await new Promise((r) => setTimeout(r, 50))
+  userMsg(h, 's1', LONG)
+  await sleep(50)
   assert.equal(h.llmCalls.length, before + 1)
+  const call = h.llmCalls.at(-1)
+  assert.match(call.system, /task planner/)
+  assert.doesNotMatch(call.system, /expert prompt engineer/)
+  assert.match(call.system, /nothing else \(no enhanced prompt/)
+  assert.equal(call.messages.length, 1)
+  assert.equal(call.messages[0].role, 'user')
+  assert.doesNotMatch(call.system, /CONTEXT FOR ENHANCEMENT/) // Quick by default: no context
   const g = (await h.get('s1')).json
   assert.equal(g.source, 'plan')
   const ctxText = h.getContext().text({ agent: { session: { id: 's1' } } })
   assert.match(ctxText, /Task Management/)
   assert.match(ctxText, /Create the schema/)
+  assert.match(ctxText, /only when a task changes status/)
   assert.equal(h.getContext().text({ agent: { session: { id: 'other' } } }), '')
   todoWrite(h, 's1', [T('Create the schema', 'in_progress')])
-  assert.equal(h.getContext().text({ agent: { session: { id: 's1' } } }), '') // model is tracking now
+  assert.equal(h.getContext().text({ agent: { session: { id: 's1' } } }), '')
+})
+
+test('smart filter skips short, confirmations, commands, active plans and stacked plans', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  const n0 = h.llmCalls.length
+  const send = async (t) => { fakeNow += 6000; userMsg(h, 's1', t); await sleep(25) }
+  await send('sim, pode fazer')                                  // short
+  await send('ok, continue com o que você estava fazendo agora mesmo, obrigado') // confirmation (<90 chars)
+  await send('/enhance something that looks like a long slash command line')    // command
+  assert.equal(h.llmCalls.length, n0)
+  todoWrite(h, 's1', [T('Working', 'in_progress')])
+  await send(LONG)                                               // plan active
+  assert.equal(h.llmCalls.length, n0)
+  todoWrite(h, 's1', [T('Working', 'completed')])
+  await send(LONG)                                               // all done -> allowed
+  assert.equal(h.llmCalls.length, n0 + 1)
+  await send(LONG + ' again')                                    // plan now pending -> skipped
+  assert.equal(h.llmCalls.length, n0 + 1)
+})
+
+test("autoPlan 'always' ignores the smart filter; 'off' disables; hourly cap applies", async () => {
+  const always = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 } })
+  always.addAgent('s1')
+  await always.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000; userMsg(always, 's1', 'ok pode seguir'); await sleep(40)
+  assert.equal(always.llmCalls.length, 1)
+
+  const off = harness({ config: { autoPlan: 'off' } })
+  off.addAgent('s1')
+  await off.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000; userMsg(off, 's1', LONG); await sleep(40)
+  assert.equal(off.llmCalls.length, 0)
+
+  const capped = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 2 } })
+  capped.addAgent('s1')
+  await capped.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  for (let i = 0; i < 4; i++) { fakeNow += 6000; userMsg(capped, 's1', LONG + i); await sleep(40) }
+  assert.equal(capped.llmCalls.length, 2)
+})
+
+test('auto plan runs one call at a time per session', async () => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const h = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 }, stream: () => (async function* () { await gate; yield { type: 'text-delta', text: PLAN }; yield { type: 'finish' } })() })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000; userMsg(h, 's1', LONG); await sleep(20)
+  fakeNow += 6000; userMsg(h, 's1', LONG + ' second'); await sleep(20)
+  assert.equal(h.llmCalls.length, 1)
+  release(); await sleep(30)
+})
+
+test('cost controls: lowest reasoning effort + output cap through prepareCall; fallback to stream', async () => {
+  const info = { defaultMaxTokens: 128000, reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' } }
+  const h = harness({
+    prepareCall: (cfg, signal, configure, prepared, llmCalls, defaultStream) => {
+      const config = { ...cfg, ...configure({}, info) }
+      prepared.push(config)
+      return { config, stream: (opts) => { llmCalls.push(opts); return defaultStream(opts) } }
+    },
+  })
+  h.addAgent('s1')
+  await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(h.prepared[0].reasoningEffort, 'low')
+  assert.equal(h.prepared[0].maxTokens, 4096)
+  assert.equal(h.llmCalls.at(-1).reasoningEffort, 'low')
+
+  // model without reasoning: no effort is requested; cap never exceeds the model default
+  const h2 = harness({
+    config: { maxOutputTokens: 999999 },
+    prepareCall: (cfg, signal, configure, prepared, llmCalls, defaultStream) => {
+      const config = { ...cfg, ...configure({}, { defaultMaxTokens: 8192 }) }
+      prepared.push(config)
+      return { config, stream: (o) => { llmCalls.push(o); return defaultStream(o) } }
+    },
+  })
+  h2.addAgent('s1')
+  await h2.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(h2.prepared[0].reasoningEffort, undefined)
+  assert.equal(h2.prepared[0].maxTokens, 8192)
+
+  // prepareCall rejecting the controls falls back to a plain stream
+  const h3 = harness({ prepareCall: () => { throw new Error('UNSUPPORTED_REASONING_EFFORT') } })
+  h3.addAgent('s1')
+  const r = await h3.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(r.status, 200)
+  assert.equal(h3.llmCalls.length, 1)
+
+  // explicit 'default' leaves the model's own effort alone
+  const h4 = harness({
+    config: { reasoningEffort: 'default' },
+    prepareCall: (cfg, signal, configure, prepared, llmCalls, defaultStream) => {
+      const config = { ...cfg, ...configure({}, info) }
+      prepared.push(config)
+      return { config, stream: (o) => { llmCalls.push(o); return defaultStream(o) } }
+    },
+  })
+  h4.addAgent('s1')
+  await h4.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(h4.prepared[0].reasoningEffort, undefined)
+})
+
+test('single documented `system` field; user text is the only message', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1', detailLevel: 'quick' })
+  const call = h.llmCalls.at(-1)
+  assert.equal(typeof call.system, 'string')
+  assert.equal(call.messages.length, 1)
+  assert.equal(call.messages[0].role, 'user')
+  assert.match(call.system, /3 to 5 MACRO tasks/)
+})
+
+test('usage chunk is captured, returned and accumulated per session', async () => {
+  const h = harness({ stream: () => (async function* () { yield { type: 'text-delta', text: PLAN }; yield { type: 'usage', usage: { inputTokens: 1200, outputTokens: 300, reasoningTokens: 50, cacheReadTokens: 10 } }; yield { type: 'finish' } })() })
+  h.addAgent('s1')
+  const a = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(a.json.usage.inputTokens, 1200)
+  await h.http('POST', '/plugin/enhance-prompt', { text: 'and add pagination as well', sessionId: 's1' })
+  const g = (await h.get('s1')).json
+  assert.deepEqual([g.usage.calls, g.usage.inputTokens, g.usage.outputTokens, g.usage.reasoningTokens], [2, 2400, 600, 100])
+  // adapters without a usage chunk are counted as unreported, never invented
+  const h2 = harness()
+  h2.addAgent('s1')
+  await h2.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  const u = (await h2.get('s1')).json.usage
+  assert.deepEqual([u.calls, u.unreported, u.inputTokens], [1, 1, 0])
+})
+
+test('client cancel (response closed) aborts the LLM call and frees the session', async () => {
+  let sawAbort = false
+  let started
+  const startedP = new Promise((r) => { started = r })
+  const h = harness({
+    stream: (o) => (async function* () {
+      started()
+      await new Promise((resolve) => { o.signal.addEventListener('abort', () => { sawAbort = true; resolve() }) })
+      yield { type: 'finish' }
+    })(),
+  })
+  h.addAgent('s1')
+  let close
+  const p = h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' }, { onRes: (_res, c) => { close = c } })
+  await startedP
+  close() // the browser went away
+  const r = await p
+  assert.equal(sawAbort, true)
+  assert.equal(r.status, 500)
+  assert.match(r.json.error, /cancelled/i)
+  // the session is free again: the in-flight guard was released by the cancellation
+  let close2
+  const again = h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' }, { onRes: (_r, c) => { close2 = c } })
+  await sleep(15)
+  close2()
+  const r2 = await again
+  assert.doesNotMatch(r2.json?.error || '', /already running/)
+})
+
+test('one manual enhancement per session at a time', async () => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const h = harness({ stream: () => (async function* () { await gate; yield { type: 'text-delta', text: PLAN }; yield { type: 'finish' } })() })
+  h.addAgent('s1')
+  const first = h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  await sleep(15)
+  const second = await h.http('POST', '/plugin/enhance-prompt', { text: 'another request here', sessionId: 's1' })
+  assert.equal(second.status, 500)
+  assert.match(second.json.error, /already running/)
+  release()
+  assert.equal((await first).status, 200)
+})
+
+test('rate limit counts from the last SUCCESS (a failed call does not block the retry)', async () => {
+  let fail = true
+  const h = harness({ stream: () => (async function* () { if (fail) throw new Error('boom'); yield { type: 'text-delta', text: PLAN }; yield { type: 'finish' } })() })
+  h.addAgent('s1')
+  const bad = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(bad.status, 500)
+  fail = false
+  const ok = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' }, { advance: false })
+  assert.equal(ok.status, 200)
+  const limited = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' }, { advance: false })
+  assert.match(limited.json.error, /Rate limited/)
+})
+
+test('/enhance command: caller cancellation stops the call; timeout signal is always applied', async () => {
+  let optsSeen
+  const h = harness({ stream: (o) => { optsSeen = o; return (async function* () { await new Promise((r) => o.signal.addEventListener('abort', r)); yield { type: 'finish' } })() } })
+  h.addAgent('s1')
+  const ctl = new AbortController()
+  fakeNow += 4000 // step over the global rate limit
+  const p = h.runCommand('build the api please', ctl.signal)
+  await sleep(15)
+  ctl.abort()
+  const res = await p
+  assert.equal(res.kind, 'error')
+  assert.match(res.text, /cancelled/i)
+  // the signal handed to the LLM is the combination (caller + 120 s timeout), not the bare caller signal
+  assert.notEqual(optsSeen.signal, ctl.signal)
+})
+
+test('route is owner-only and sends no CORS headers', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  const ok = await h.get('s1')
+  assert.equal(ok.status, 200)
+  assert.equal(Object.keys(ok.headers).some((k) => k.toLowerCase().startsWith('access-control')), false)
+  const guest = await h.http('GET', '/plugin/enhance-prompt?session=s1', undefined, { peer: { principal: { kind: 'guest' } } })
+  assert.equal(guest.status, 403)
+  const del = await h.http('DELETE', '/plugin/enhance-prompt?session=s1', undefined, { peer: { principal: { kind: 'guest' } } })
+  assert.equal(del.status, 403)
+  assert.deepEqual(h.cancelled, [])
+})
+
+test('panel option is exposed to the client', async () => {
+  const h = harness({ config: { panel: 'off' } })
+  todoWrite(h, 's1', [T('A', 'in_progress')])
+  assert.equal((await h.get('s1')).json.panel, 'off')
+  assert.equal((await harness().get('nope')).json.panel, 'on')
 })
 
 test('manual enhance embeds instructions in the prompt and does not duplicate them as context', async () => {
@@ -173,7 +416,6 @@ test('subagent tasks nest under the parent task, recursively; resume does not re
   todoWrite(h, 'kid', [T('Kid A', 'in_progress'), T('Kid B')])
   h.emit('subagent/start', { id: 'grandkid', parentSessionId: 'kid', provider: 'spawn' })
   todoWrite(h, 'grandkid', [T('Grand 1', 'in_progress')])
-  // moving the parent's active task must not move an already-linked child
   todoWrite(h, 'root', [T('Design', 'completed'), T('Build', 'completed'), T('Ship', 'in_progress')])
   h.emit('subagent/start', { id: 'kid', parentSessionId: 'root', provider: 'spawn' })
   const rows = (await h.get('root')).json.rows
@@ -219,7 +461,6 @@ test('merge remaps dependsOn when ids collide and dedupes within a generation', 
   await h.http('POST', '/plugin/enhance-prompt', { text: 'first request goes here', sessionId: 's1' })
   const dupPlan = 'x<task_list>{"tasks":[{"id":"T1","content":"Add auth","weight":2,"dependsOn":[]},{"id":"T2","content":"Add auth","weight":2,"dependsOn":[]},{"id":"T3","content":"Test auth","weight":1,"dependsOn":["T2","T3","T9"]}]}</task_list>'
   const h2 = harness({ planText: dupPlan })
-  // same session state as h is not shared; re-create flow on h by swapping the stream
   h.ctx.llm.stream = h2.ctx.llm.stream
   const r = await h.http('POST', '/plugin/enhance-prompt', { text: 'second request goes here', sessionId: 's1' })
   assert.deepEqual(r.json.tasks.map((t) => [t.id, t.content, t.dependsOn.join()]), [['T1', 'Add auth', ''], ['T3', 'Test auth', 'T1']])
@@ -233,7 +474,7 @@ test('GET since=<stamp> short-circuits; changes bump the stamp', async () => {
   const first = (await h.get('s1')).json
   const same = (await h.get('s1', '&since=' + encodeURIComponent(first.stamp))).json
   assert.equal(same.unchanged, true)
-  await new Promise((r) => setTimeout(r, 5))
+  await sleep(5)
   todoWrite(h, 's1', [T('A', 'completed')])
   const next = (await h.get('s1', '&since=' + encodeURIComponent(first.stamp))).json
   assert.equal(next.unchanged, undefined)
@@ -252,7 +493,7 @@ test('first GET reconciles with the durable session log', async () => {
   assert.deepEqual(rows.map((r) => r.content), ['From log'])
 })
 
-test('Deep context uses deriveMessages() and skips injected (non-user) sources', async () => {
+test('Deep context uses deriveMessages(), skips injected sources and respects the char budget', async () => {
   const msgs = [
     { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'FIRST QUESTION' }] },
     { role: 'user', source: { kind: 'todo-reminder' }, content: [{ type: 'text', text: 'REMINDER NOISE' }] },
@@ -262,22 +503,34 @@ test('Deep context uses deriveMessages() and skips injected (non-user) sources',
   h.addAgent('s1')
   const r = await h.http('POST', '/plugin/enhance-prompt', { text: 'continue please now', sessionId: 's1', detailLevel: 'deep' })
   assert.equal(r.json.context.messages, 2)
-  const sent = JSON.stringify(h.llmCalls.at(-1).messages)
+  const sent = h.llmCalls.at(-1).system
   assert.match(sent, /FIRST QUESTION/)
   assert.match(sent, /FIRST ANSWER/)
   assert.doesNotMatch(sent, /REMINDER NOISE/)
+
+  // budget: 12 long messages -> only the most recent ones fit in 1000 chars
+  const many = Array.from({ length: 12 }, (_, i) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: `MSG${String(i).padStart(2, '0')} ` + 'y'.repeat(590) }] }))
+  const h2 = harness({ config: { maxContextChars: 1000 }, sessions: { s1: { deriveMessages: () => many } } })
+  h2.addAgent('s1')
+  const r2 = await h2.http('POST', '/plugin/enhance-prompt', { text: 'continue please now', sessionId: 's1', detailLevel: 'deep' })
+  assert.equal(r2.json.context.messages, 1)
+  assert.match(h2.llmCalls.at(-1).system, /MSG11/)
+  assert.doesNotMatch(h2.llmCalls.at(-1).system, /MSG10/)
 })
 
-test('persistence round-trips plans and subagent links', async () => {
-  const h = harness()
+test('persistence round-trips plans, subagent links and usage', async () => {
+  const h = harness({ stream: () => (async function* () { yield { type: 'text-delta', text: PLAN }; yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }; yield { type: 'finish' } })() })
   h.addAgent('root'); h.addAgent('kid')
+  await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 'root' })
   todoWrite(h, 'root', [T('Build', 'in_progress')])
   h.emit('subagent/start', { id: 'kid', parentSessionId: 'root', provider: 'spawn' })
   todoWrite(h, 'kid', [T('Kid', 'in_progress')])
-  h.dispose() // final flush
-  const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'enhance-prompt-state.json'), 'utf8'))
+  h.dispose()
+  const saved = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8'))
   assert.equal(saved.subagentLinks.length, 1)
-  const h2 = harness()
-  const rows = (await h2.get('root')).json.rows
-  assert.deepEqual(rows.map((r) => [r.content, r.depth]), [['Build', 0], ['Kid', 1]])
+  assert.equal(saved.usageStats.length, 1)
+  const h2 = harness({ profile: h.profileDir })
+  const g = (await h2.get('root')).json
+  assert.deepEqual(g.rows.map((r) => [r.content, r.depth]), [['Build', 0], ['Kid', 1]])
+  assert.equal(g.usage.inputTokens, 10)
 })

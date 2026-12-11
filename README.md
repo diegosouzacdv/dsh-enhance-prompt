@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — DeepSeek Harness Plugin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -33,7 +33,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **⏱️ Time estimates** — per-task `~Xm` estimate and a `~Ym` total in the header
 - **🔗 Dependency chips** — `⇠ T1,T2` chips with indentation; blocked tasks dim until their dependencies complete
 - **🤖 Auto-correction / dynamic branching** — when a tool call fails (`tool/result` with `isError`) or the agent errors **and the model is already tracking a live list**, a `Debug: ...` task is auto-injected (orange, `auto` chip, max 3 per plan, deduplicated). Cancellations and policy denials are ignored
-- **🚀 Auto plan on every prompt** — with the toggle ON (**default ON**), sending *any* prompt of 8+ characters auto-generates a task plan in the background (~3–5 s), not just when you click ✨. The prompt you sent is **not** modified: the instructions reach the model as durable dynamic context (`ctx.systemPrompt.context`) until it starts tracking with `todo_write`. Injected context, reminders and agent-to-agent messages never trigger a plan
+- **🚀 Smart auto plan** — with the toggle ON (**default ON**) and `autoPlan: smart` (default), a substantial direct prompt (40+ chars, not a confirmation, not a command, no plan already running) gets a small **plan-only** background call (no rewritten prompt, Quick context, lowest reasoning effort, output cap). `autoPlan: always` plans every direct prompt; `off` disables it. The prompt you sent is **not** modified: the instructions reach the model as durable dynamic context (`ctx.systemPrompt.context`) until it starts tracking with `todo_write`. Injected context, reminders and agent-to-agent messages never trigger a plan
 - **🗂️ Smart collapse** — in the bottom layout, Quick plans start collapsed (progress bar only) and Deep plans start expanded; click the header to toggle
 - **🌳 Subagent hierarchy** — tasks of a subagent show up as **sub-tasks of the parent's active task**, recursively (a subagent of a subagent nests one level deeper), with an agent chip and indentation. Works up to 10,000 levels / rows
 - **♾️ Up to 10,000 tasks** per plan, per live list and per composed tree (the panel renders a 400-row window around the active task and exports everything)
@@ -204,15 +204,15 @@ All routes live under `/plugin/enhance-prompt`:
 
 | Method | Purpose | Body / Query | Response |
 |---|---|---|---|
-| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used) |
-| `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[] }` (`rows` = composed list with subagent sub-tasks and `depth`), `{ unchanged: true }` when `since` matches, or `{ planId: null, tasks: [], todos: null, rows: [] }` when there is no plan |
+| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used; `usage` = provider-reported tokens of this call) |
+| `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = composed list with subagent sub-tasks and `depth`), `{ unchanged: true }` when `since` matches, or `{ planId: null, tasks: [], todos: null, rows: [] }` when there is no plan |
 | `PATCH` | Report the Task Plan toggle preference | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (also clears and cancels subagents) |
 | `OPTIONS` | CORS preflight | — | `204` |
 
 Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON or empty text, `409` no active session, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
 
-Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout, 10,000-char input cap, CORS `*`. `POST` falls back to the most recent agent when `sessionId` is unknown; `GET` never falls back.
+Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` falls back to the most recent agent when `sessionId` is unknown; `GET` never falls back.
 
 ---
 
@@ -231,6 +231,19 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
         includeContext: true     # conversation+workspace context (deep mode only)
         maxContextMessages: 10   # max recent messages as context
         systemPrompt: ''         # override the system prompt (empty = built-in)
+        # --- cost controls ---
+        autoPlan: smart          # 'smart' | 'always' | 'off'
+        autoPlanDetailLevel: quick # 'quick' | 'deep'
+        autoPlanMinChars: 40     # smart: minimum prompt length
+        autoPlanMaxPerHour: 12   # per session (0 = unlimited)
+        autoPlanProvider: ''     # cheaper provider/model for auto plans (empty = session model)
+        autoPlanModel: ''
+        reasoningEffort: lowest  # 'lowest' | 'default' | a model effort id
+        maxOutputTokens: 4096    # enhance output cap
+        autoPlanMaxOutputTokens: 1536
+        maxContextChars: 4000    # Deep conversation context budget (0 = unlimited)
+        temperature: null        # optional
+        panel: on                # 'on' | 'off' (hide this panel)
 ```
 
 | Key | Type | Default | Description |
@@ -241,12 +254,36 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
 | `includeContext` | `boolean` | `true` | Include conversation + workspace context (deep mode only) |
 | `maxContextMessages` | `number` | `10` | Maximum recent messages as context |
 | `systemPrompt` | `string` | `""` | Custom system prompt for both modes (empty = built-in Deep/Quick prompts). The `<task_list>` instructions are still appended |
+| `autoPlan` | `string` | `"smart"` | `smart` = only prompts that can use a plan; `always` = every direct prompt of 8+ chars; `off` = never |
+| `autoPlanDetailLevel` | `string` | `"quick"` | Context for auto plans (`quick` = none) |
+| `autoPlanMinChars` | `number` | `40` | `smart`: shorter prompts are skipped |
+| `autoPlanMaxPerHour` | `number` | `12` | Auto plans per session per hour; `0` = unlimited |
+| `autoPlanProvider` / `autoPlanModel` | `string` | `""` | Route used for auto plans (empty = session model) |
+| `reasoningEffort` | `string` | `"lowest"` | Reasoning effort for plugin calls: the least the model offers, `default` (model default) or an effort id |
+| `maxOutputTokens` / `autoPlanMaxOutputTokens` | `number` | `4096` / `1536` | Output caps (never above the model's own default cap) |
+| `maxContextChars` | `number` | `4000` | Character budget of the Deep conversation context; oldest messages are dropped first |
+| `temperature` | `number` | unset | Optional sampling temperature |
+| `panel` | `string` | `"on"` | `off` hides the Task Plan panel (DSH's native todo panel is unaffected) |
 
 The shipped `cordis.patch.yml` registers the plugin with an empty `config: {}`, so all defaults apply until you edit it.
 
 Client-side preferences are stored in the browser's `localStorage`: `dsh-enhance-prompt-taskplan` (toggle) and `dsh-enhance-prompt-task-layout` (panel position). The toggle is also reported to the Host per session and persisted in `enhance-prompt-state.json`.
 
 ---
+
+## Token usage (read this before leaving auto plans on)
+
+The plugin spends tokens of **your session's model** on its own calls. Estimates (≈3.6 chars/token; measured by building the real prompts, not by calling a provider):
+
+| Action | Input | Output | Notes |
+|---|---|---|---|
+| ✨ Enhance, Deep | ~1.3–2.3k | ~0.5–1.5k | measured ≈2.2k with a long history; conversation context is capped at `maxContextChars` (default 4,000) |
+| ✨ Enhance, Quick | ~0.46k | ~0.5–1.5k | no context |
+| Auto plan (default `smart`, Quick, plan-only) | ~0.35k | ~0.15–0.3k | only substantial prompts, never confirmations, never while a plan is running |
+| `## Task Management` in your prompt | +~250 | n/a | stays in history until compaction |
+| `todo_write` by the model | n/a | ~25 per task per call | the tool replaces the whole list; the plugin asks for batched updates |
+
+Built-in controls (all in `cordis.patch.yml`): the **lowest reasoning effort** the model offers, an **output cap** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), plan-only auto calls (no rewritten prompt is generated), one call at a time per session, a 12/hour cap, and cancellation that really stops the LLM call. The panel header shows `⚡` with the tokens these calls used (provider-reported). **These calls are not counted by DSH's session token meter**, which only reads `assistant/message` usage, so use the `⚡` counter. Set `autoPlan: off` to disable background plans entirely.
 
 ## Comparison: vs Zoo Code / Roo Code
 
@@ -319,7 +356,10 @@ enhance-prompt/
 | Button doesn't appear | Refresh the page (Ctrl+R); check the plugin is enabled in Settings → Plugins |
 | "No LLM provider/model configured" | Select a model in the composer's model selector |
 | "No active session found" | Open a workspace/session first |
-| "Rate limited" | Wait 3 s between manual enhancements (global limit; auto plans bypass it). Shown as an error message, HTTP 500 |
+| "Rate limited" | Wait 3 s after the last *successful* manual enhancement (global limit; auto plans bypass it). Shown as an error message, HTTP 500 |
+| "An enhancement is already running for this session" | One manual enhancement per session at a time; cancel the running one (✨ again) or wait |
+| Auto plans use too many tokens | Set `autoPlan: off`, or `autoPlanModel` to a cheaper model; check the `⚡` counter in the panel header |
+| ✨ asks to confirm about references | The editor's `@` chips become plain text when the enhanced prompt replaces the draft |
 | Panel stays on `PLAN` after an auto plan | Expected until the model first calls `todo_write`: it receives the instructions as dynamic context, but may choose not to track a trivial request |
 | Deep mode ignores the conversation | Check the host log for `deriveMessages()/snapshotEvents() unavailable`; the enhance response reports `context.messages` |
 | "LLM request timed out" | Model took >2 min — try Quick mode or a faster model |

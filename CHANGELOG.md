@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-12
+
+Cost, cancellation and security audit of the enhance flow against the DSH 44.7.0 source.
+
+### Cost (token usage)
+- **Smart auto plan** (`autoPlan: smart`, default): only substantial direct prompts (40+ chars), never confirmations or slash commands, never while a plan is running or waiting; one call at a time per session and a 12/hour cap (`autoPlanMaxPerHour`). `always` and `off` are available
+- **Plan-only auto calls**: a dedicated planner prompt (no rewritten prompt is generated), Quick context by default and a small output cap — about 0.5–0.6k tokens (≈0.35k in + ≈0.2k out) instead of ~4.6k per message
+- **Lowest reasoning effort + output cap** on every plugin call, resolved with `llm.prepareCall` and the model's own metadata (`reasoningEffort`, `maxOutputTokens`, `autoPlanMaxOutputTokens`, `temperature`); falls back to a plain stream when the controls are rejected
+- Budgeted Deep context (`maxContextChars`, default 4,000; user messages 600 chars, assistant 300), smaller default plans (3–5 / 5–8 tasks) and `todo_write` guidance that asks for batched updates
+- **Usage tracking**: the provider `usage` chunk is read; `usage`/`usageTotals` in the response, per-session counters (persisted) and a `⚡` chip in the panel header. These calls are not counted by DSH's session token meter, which only reads `assistant/message`
+- `autoPlanProvider`/`autoPlanModel` to run auto plans on a cheaper route
+
+### Fixed
+- **Cancel really cancels**: closing the response aborts the LLM call (`AbortSignal.any` of client, timeout and caller); no tokens are burned after a cancel
+- **`/enhance` timeout**: the 120 s timeout was ignored whenever the command passed its own signal
+- **Rate limit** counts from the last successful call; one manual enhancement per session at a time
+- Overlapping auto plans for the same session (cooldown was shorter than the call)
+- The draft is read through `useInput` (semantic text, `phase`, reference chips) with the DOM only as fallback; the button is disabled while the editor is read-only and asks before converting `@` chips to plain text
+- `taskPlanPrefs` is bounded
+
+### Security
+- Owner-only route (`403` for any other principal kind) and no CORS headers (same-origin route with `auth: required`)
+
+### Added
+- `panel: off` option; single documented `system` field for the one-shot call; 26 host tests
+
 ## [1.5.0] - 2026-12-12
 
 Audit against the DeepSeek Harness docs and the installed DSH 44.7.0 source.

@@ -218,6 +218,7 @@ window.__ModuleLoader__.load({
 
           if (!taskPlanOn) return null;
           if (!state || dismissedRev === state.rev) return null;
+          if (state.panel === 'off') return null; // host option `panel: off`
 
           var planTasks = state.tasks || [];
           var liveTodos = (state.todos && state.todos.length) ? state.todos : null;
@@ -449,6 +450,12 @@ window.__ModuleLoader__.load({
                 } })),
               h('span', { style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
+              state.usage && state.usage.calls
+                ? h('span', {
+                    title: usageTitle(state.usage),
+                    style: { fontFamily: 'monospace', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 },
+                  }, '\u26a1' + fmtTokens((state.usage.inputTokens || 0) + (state.usage.outputTokens || 0)))
+                : null,
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], 'var(--dsw-alias-brand-primary)'),
               iconBtn('clear', 'Clear all tasks and stop the agent (asks for confirmation)', clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
               iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
@@ -537,6 +544,39 @@ window.__ModuleLoader__.load({
           }, panel);
         }
 
+        // Compact token count: 950 -> '950', 12300 -> '12.3k'.
+        function fmtTokens(n) {
+          n = Number(n) || 0;
+          return n >= 1000 ? (Math.round(n / 100) / 10) + 'k' : String(n);
+        }
+        function usageTitle(u) {
+          if (!u) return '';
+          return 'LLM calls by this plugin: ' + (u.calls || 0) + (u.autoCalls ? ' (' + u.autoCalls + ' auto plans)' : '') +
+            ' · in ' + fmtTokens(u.inputTokens) + ' · out ' + fmtTokens(u.outputTokens) +
+            (u.reasoningTokens ? ' · reasoning ' + fmtTokens(u.reasoningTokens) : '') +
+            (u.unreported ? ' · ' + u.unreported + ' call(s) without usage report' : '') +
+            '. Provider-reported; these calls are not counted by the session token meter.';
+        }
+
+        // Reads the semantic draft through the documented `useInput` hook. It lives in its
+        // own component behind an error boundary: if the hook is unavailable or throws,
+        // the button falls back to reading the editor DOM.
+        function DraftBridge(bp) {
+          var draft = bp.useInput(function(st) { return st.draft; });
+          var chips = bp.useInput(function(st) { return st.occurrences ? st.occurrences.length : 0; });
+          var phase = bp.useInput(function(st) { return st.phase; });
+          React.useEffect(function() {
+            bp.onInput(typeof draft === 'string' ? draft : '', chips || 0, phase || 'plain');
+          }, [draft, chips, phase]);
+          return null;
+        }
+        class DraftBoundary extends React.Component {
+          constructor(bp) { super(bp); this.state = { failed: false }; }
+          static getDerivedStateFromError() { return { failed: true }; }
+          componentDidCatch() { if (this.props.onFail) this.props.onFail(); }
+          render() { return this.state.failed ? null : this.props.children; }
+        }
+
         function EnhancePromptButton(props) {
           const inputActions = props.inputActions;
 
@@ -546,6 +586,10 @@ window.__ModuleLoader__.load({
           const [loading, setLoading] = React.useState(false);
           const [error, setError] = React.useState(null);
           const [hasDraft, setHasDraft] = React.useState(false);
+          // Semantic draft from the documented useInput hook (null until the bridge reports).
+          const [bridge, setBridge] = React.useState(null); // { draft, chips, phase }
+          const [bridgeFailed, setBridgeFailed] = React.useState(false);
+          const [lastUsage, setLastUsage] = React.useState(null);
           const [detailMode, setDetailMode] = React.useState('deep'); // 'quick' or 'deep'
           const [taskPlanOn, setTaskPlanOn] = React.useState(isTaskPlanEnabled());
           const abortRef = React.useRef(null);
@@ -602,13 +646,24 @@ window.__ModuleLoader__.load({
             }
           }, [error]);
 
-          var canEnhance = hasDraft && !loading;
+          var bridged = !bridgeFailed && bridge !== null;
+          var draftPresent = bridged ? bridge.draft.trim().length > 0 : hasDraft;
+          // The editor is read-only while a message is being sent: do not rewrite it then.
+          var canEnhance = draftPresent && !loading && (!bridged || bridge.phase === 'plain');
 
           async function handleEnhance() {
             if (!canEnhance) return;
 
-            var draft = readDraftFromDOM();
+            var draft = bridged ? bridge.draft.trim() : readDraftFromDOM();
             if (!draft) return;
+            // setDraft replaces the document with plain text: reference chips (@file, sessions) become text.
+            if (bridged && bridge.chips > 0) {
+              var okChips = true;
+              try {
+                okChips = window.confirm('Seu rascunho tem ' + bridge.chips + ' refer\u00eancia(s) (@). O aprimoramento as converte em texto simples. Continuar?');
+              } catch (e) { okChips = true; }
+              if (!okChips) return;
+            }
 
             setLoading(true);
             setError(null);
@@ -646,6 +701,7 @@ window.__ModuleLoader__.load({
                 return;
               }
 
+              if (data && data.usage) setLastUsage(data.usage);
               if (response.ok && data.enhanced) {
                 // Replace the draft with the enhanced text
                 if (inputActions && inputActions.setDraft) {
@@ -743,6 +799,16 @@ window.__ModuleLoader__.load({
               transition: 'box-shadow 0.3s, border-color 0.3s',
             },
           },
+            typeof props.useInput === 'function' && !bridgeFailed
+              ? h(DraftBoundary, { onFail: function() { setBridgeFailed(true); } },
+                  h(DraftBridge, {
+                    useInput: props.useInput,
+                    onInput: function(d, c, ph) { setBridge(function(prev) {
+                      return prev && prev.draft === d && prev.chips === c && prev.phase === ph ? prev : { draft: d, chips: c, phase: ph };
+                    }); },
+                  }))
+              : null,
+
             error ? h('div', {
               style: {
                 position: 'absolute',
@@ -796,11 +862,13 @@ window.__ModuleLoader__.load({
             h('button', {
               onClick: handleClick,
               disabled: !canEnhance && !loading,
-              title: loading
+              title: (loading
                 ? 'Cancel enhancement'
                 : detailMode === 'deep'
                   ? 'Enhance prompt (Deep: full context grounding)'
-                  : 'Enhance prompt (Quick: fast expansion)',
+                  : 'Enhance prompt (Quick: fast expansion)') +
+                (lastUsage ? ' — last call: in ' + fmtTokens(lastUsage.inputTokens) + ' / out ' + fmtTokens(lastUsage.outputTokens) + ' tokens' : '') +
+                (!loading ? ' — uses one extra model call' : ''),
               'aria-label': loading ? 'Cancel enhancement' : 'Enhance prompt',
               style: {
                 display: 'flex',
@@ -838,7 +906,7 @@ window.__ModuleLoader__.load({
                 reportTaskPlanPref(sessionId, next);
               },
               title: taskPlanOn
-                ? 'Task Plan: ON — enhancements create/update a live task list. Click to disable.'
+                ? 'Task Plan: ON — enhancements create/update a live task list; substantial prompts may also get a small background plan (extra tokens). Click to disable.'
                 : 'Task Plan: OFF — enhancements only rewrite the prompt. Click to enable.',
               'aria-label': 'Toggle Task Plan',
               style: {

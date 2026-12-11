@@ -24,7 +24,7 @@ Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 - **Dependency chips** — tasks show `⇠ T1,T2` when they depend on others; blocked tasks render dimmed until their dependencies complete
 - **Auto-correction** — when a tool call (`tool/result` with `isError`) or the agent fails while a live list exists, a `Debug: ...` task is injected (max 3 per plan)
 - **Smart collapse (D/Q)** — in the bottom layout, Quick plans (3–6 macro tasks) start collapsed to the progress bar; Deep plans (5–12 granular tasks) start expanded
-- **Auto plan** — with the Task Plan toggle ON (the default), sending any prompt generates a plan in the background. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
+- **Smart auto plan** — with the Task Plan toggle ON (the default), a substantial direct prompt gets a small plan-only background call (never for confirmations or while a plan is running; `autoPlan: off` disables it). The `⚡` counter in the panel header shows the tokens these calls used. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
 - **Merge, never replace** — enhancing again adds new tasks to the existing plan; only the model's `todo_write` or the ⌫ button removes tasks
 - **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
 - **5 panel positions** — below the input, or floating left/right × top/bottom (persisted)
@@ -62,6 +62,11 @@ Edit the plugin's config in `cordis.patch.yml`:
 | `model` | string | Session default | LLM model for enhancement |
 | `includeContext` | boolean | `true` | Include conversation history (deep mode only) |
 | `maxContextMessages` | number | `10` | Max recent messages as context |
+| `autoPlan` | string | `smart` | `smart` \| `always` \| `off` — background plan per direct prompt |
+| `reasoningEffort` | string | `lowest` | Reasoning effort of the plugin's calls (`default` leaves the model's own) |
+| `maxOutputTokens` | number | `4096` | Output cap of enhancements (auto plans: `autoPlanMaxOutputTokens`, 1536) |
+| `maxContextChars` | number | `4000` | Character budget of the Deep conversation context |
+| `panel` | string | `on` | `off` hides the Task Plan panel |
 
 ### Detail Levels
 

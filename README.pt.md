@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — Plugin para DeepSeek Harness
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -33,7 +33,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **⏱️ Estimativas de tempo** — `~Xm` por tarefa e `~Ym` total no header
 - **🔗 Chips de dependência** — `⇠ T1,T2` com indentação; tarefas bloqueadas ficam esmaecidas até as dependências concluírem
 - **🤖 Auto-correção / ramificação dinâmica** — quando uma tool falha (`tool/result` com `isError`) ou o agente erra **e o modelo já está rastreando uma lista ao vivo**, uma task `Debug: ...` é injetada automaticamente (laranja, chip `auto`, máx. 3 por plano, deduplicadas). Cancelamentos e negações de política são ignorados
-- **🚀 Auto-plano em todo prompt** — com o toggle ligado (**padrão: ligado**), enviar *qualquer* prompt de 8+ caracteres gera o plano de tarefas em background (~3–5 s), não só ao clicar no ✨. O prompt enviado **não** é modificado: as instruções chegam ao modelo como contexto dinâmico durável (`ctx.systemPrompt.context`) até ele começar a rastrear com `todo_write`. Contexto injetado, lembretes e mensagens entre agentes nunca disparam um plano
+- **🚀 Auto-plano inteligente** — com o toggle ligado (**padrão: ligado**) e `autoPlan: smart` (padrão), um prompt direto substancial (40+ caracteres, que não seja confirmação nem comando, sem plano já em andamento) recebe uma pequena chamada **só de plano** em background (sem reescrever o prompt, contexto Quick, menor esforço de raciocínio, teto de saída). `autoPlan: always` planeja todo prompt direto; `off` desliga. O prompt enviado **não** é modificado: as instruções chegam ao modelo como contexto dinâmico durável (`ctx.systemPrompt.context`) até ele começar a rastrear com `todo_write`. Contexto injetado, lembretes e mensagens entre agentes nunca disparam um plano
 - **🗂️ Collapse inteligente** — no layout inferior, planos Quick começam recolhidos (só a barra de progresso) e planos Deep começam expandidos; clique no header para alternar
 - **🌳 Hierarquia de subagentes** — as tasks de um subagente aparecem como **sub-tasks da task ativa do pai**, recursivamente (subagente de subagente aninha mais um nível), com chip do agente e indentação. Funciona até 10.000 níveis / linhas
 - **♾️ Até 10.000 tasks** por plano, por lista ao vivo e por árvore composta (o painel renderiza uma janela de 400 linhas em torno da task ativa e a exportação leva tudo)
@@ -204,15 +204,15 @@ Todas as rotas ficam em `/plugin/enhance-prompt`:
 
 | Método | Finalidade | Body / Query | Resposta |
 |---|---|---|---|
-| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados) |
-| `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[] }` (`rows` = lista composta com sub-tasks de subagentes e `depth`), `{ unchanged: true }` quando `since` confere, ou `{ planId: null, tasks: [], todos: null, rows: [] }` quando não há plano |
+| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados; `usage` = tokens reportados pelo provedor nesta chamada) |
+| `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = lista composta com sub-tasks de subagentes e `depth`), `{ unchanged: true }` quando `since` confere, ou `{ planId: null, tasks: [], todos: null, rows: [] }` quando não há plano |
 | `PATCH` | Reporta a preferência do toggle | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Limpa o plano da sessão + para o agente (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (também limpa e cancela subagentes) |
 | `OPTIONS` | Preflight CORS | — | `204` |
 
 Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido ou texto vazio, `409` sem sessão ativa, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
 
-Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM, input de até 10.000 caracteres, CORS `*`. O `POST` usa o agente mais recente quando o `sessionId` é desconhecido; o `GET` nunca faz esse fallback.
+Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` usa o agente mais recente quando o `sessionId` é desconhecido; o `GET` nunca faz esse fallback.
 
 ---
 
@@ -231,6 +231,19 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
         includeContext: true     # contexto de conversa+workspace (só modo deep)
         maxContextMessages: 10   # máx. de mensagens recentes como contexto
         systemPrompt: ''         # override do system prompt (vazio = built-in)
+        # --- controles de custo ---
+        autoPlan: smart          # 'smart' | 'always' | 'off'
+        autoPlanDetailLevel: quick # 'quick' | 'deep'
+        autoPlanMinChars: 40     # smart: tamanho mínimo do prompt
+        autoPlanMaxPerHour: 12   # por sessão (0 = sem limite)
+        autoPlanProvider: ''     # provider/modelo mais barato para auto-planos (vazio = modelo da sessão)
+        autoPlanModel: ''
+        reasoningEffort: lowest  # 'lowest' | 'default' | id de esforço do modelo
+        maxOutputTokens: 4096    # teto de saída do aprimoramento
+        autoPlanMaxOutputTokens: 1536
+        maxContextChars: 4000    # orçamento do contexto de conversa no Deep (0 = sem limite)
+        temperature: null        # opcional
+        panel: on                # 'on' | 'off' (esconde este painel)
 ```
 
 | Chave | Tipo | Padrão | Descrição |
@@ -241,12 +254,36 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
 | `includeContext` | `boolean` | `true` | Incluir contexto de conversa + workspace (só modo deep) |
 | `maxContextMessages` | `number` | `10` | Máximo de mensagens recentes como contexto |
 | `systemPrompt` | `string` | `""` | System prompt customizado para os dois modos (vazio = prompts Deep/Quick built-in). As instruções do `<task_list>` continuam sendo anexadas |
+| `autoPlan` | `string` | `"smart"` | `smart` = só prompts que podem usar um plano; `always` = todo prompt direto de 8+ caracteres; `off` = nunca |
+| `autoPlanDetailLevel` | `string` | `"quick"` | Contexto dos auto-planos (`quick` = nenhum) |
+| `autoPlanMinChars` | `number` | `40` | `smart`: prompts menores são ignorados |
+| `autoPlanMaxPerHour` | `number` | `12` | Auto-planos por sessão por hora; `0` = sem limite |
+| `autoPlanProvider` / `autoPlanModel` | `string` | `""` | Rota usada nos auto-planos (vazio = modelo da sessão) |
+| `reasoningEffort` | `string` | `"lowest"` | Esforço de raciocínio das chamadas do plugin: o menor que o modelo oferece, `default` (padrão do modelo) ou um id de esforço |
+| `maxOutputTokens` / `autoPlanMaxOutputTokens` | `number` | `4096` / `1536` | Tetos de saída (nunca acima do teto padrão do próprio modelo) |
+| `maxContextChars` | `number` | `4000` | Orçamento de caracteres do contexto de conversa no Deep; as mensagens mais antigas saem primeiro |
+| `temperature` | `number` | não definido | Temperatura opcional |
+| `panel` | `string` | `"on"` | `off` esconde o painel Task Plan (o painel de todos nativo do DSH não é afetado) |
 
 O `cordis.patch.yml` que acompanha o plugin registra-o com `config: {}` vazio, então valem todos os padrões até você editá-lo.
 
 Preferências do client ficam no `localStorage` do navegador: `dsh-enhance-prompt-taskplan` (toggle) e `dsh-enhance-prompt-task-layout` (posição do painel). O toggle também é reportado ao Host por sessão e persistido em `enhance-prompt-state.json`.
 
 ---
+
+## Consumo de tokens (leia antes de deixar o auto-plano ligado)
+
+O plugin gasta tokens do **modelo da sua sessão** nas próprias chamadas. Estimativas (≈3,6 caracteres/token; medidas montando os prompts reais, sem chamar um provedor):
+
+| Ação | Entrada | Saída | Observações |
+|---|---|---|---|
+| ✨ Aprimorar, Deep | ~1,3–2,3k | ~0,5–1,5k | medido ≈2,2k com histórico longo; contexto da conversa limitado por `maxContextChars` (padrão 4.000) |
+| ✨ Aprimorar, Quick | ~0,46k | ~0,5–1,5k | sem contexto |
+| Auto-plano (padrão `smart`, Quick, só plano) | ~0,35k | ~0,15–0,3k | só prompts substanciais, nunca confirmações, nunca com plano em andamento |
+| `## Task Management` no seu prompt | +~250 | n/a | fica no histórico até a compactação |
+| `todo_write` pelo modelo | n/a | ~25 por task por chamada | a tool substitui a lista inteira; o plugin pede atualizações em lote |
+
+Controles embutidos (todos no `cordis.patch.yml`): o **menor esforço de raciocínio** que o modelo oferece, **teto de saída** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), chamadas de auto-plano só de plano (sem reescrever o prompt), uma chamada por vez por sessão, limite de 12/hora e cancelamento que realmente para a chamada ao LLM. O header do painel mostra `⚡` com os tokens dessas chamadas (reportados pelo provedor). **Essas chamadas não entram no medidor de tokens da sessão do DSH**, que só lê o uso de `assistant/message`; use o contador `⚡`. Com `autoPlan: off` os planos em background ficam desligados.
 
 ## Comparação: vs Zoo Code / Roo Code
 
@@ -319,7 +356,10 @@ enhance-prompt/
 | Botão não aparece | Atualize a página (Ctrl+R); confira se o plugin está habilitado em Configurações → Plugins |
 | "No LLM provider/model configured" | Selecione um modelo no seletor do composer |
 | "No active session found" | Abra um workspace/sessão antes |
-| "Rate limited" | Aguarde 3 s entre aprimoramentos manuais (limite global; auto-planos não sofrem rate limit). Aparece como mensagem de erro, HTTP 500 |
+| "Rate limited" | Aguarde 3 s após o último aprimoramento manual *bem-sucedido* (limite global; auto-planos não sofrem rate limit). Aparece como mensagem de erro, HTTP 500 |
+| "An enhancement is already running for this session" | Um aprimoramento manual por sessão por vez; cancele o atual (✨ de novo) ou aguarde |
+| Auto-planos gastam muitos tokens | Use `autoPlan: off`, ou `autoPlanModel` com um modelo mais barato; confira o contador `⚡` no header do painel |
+| ✨ pede confirmação sobre referências | Os chips `@` do editor viram texto simples quando o prompt aprimorado substitui o rascunho |
 | Painel fica em `PLAN` após um auto-plano | Esperado até o modelo chamar `todo_write` pela primeira vez: ele recebe as instruções como contexto dinâmico, mas pode escolher não rastrear um pedido trivial |
 | Modo Deep ignora a conversa | Veja no log do host `deriveMessages()/snapshotEvents() unavailable`; a resposta do enhance informa `context.messages` |
 | "LLM request timed out" | O modelo levou >2 min — tente o modo Quick ou um modelo mais rápido |
