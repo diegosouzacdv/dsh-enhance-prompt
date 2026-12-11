@@ -120,12 +120,40 @@ window.__ModuleLoader__.load({
           var layout = ly[0], setLayoutState = ly[1];
           var tp = React.useState(isTaskPlanEnabled());
           var taskPlanOn = tp[0], setTaskPlanOn = tp[1];
+          var cw = React.useState(null);
+          var cardWidth = cw[0], setCardWidth = cw[1];
 
           // Follow the Task Plan toggle from the composer card.
           React.useEffect(function() {
             function onToggle() { setTaskPlanOn(isTaskPlanEnabled()); }
             window.addEventListener(TASKPLAN_EVENT, onToggle);
             return function() { window.removeEventListener(TASKPLAN_EVENT, onToggle); };
+          }, []);
+
+          // Measure the prompt input card so the panel always matches its
+          // width, on any screen size, live (ResizeObserver + resize event).
+          React.useEffect(function() {
+            function measure() {
+              var dock = document.querySelector('[data-composer-dock]');
+              var card = dock ? dock.parentElement : null;
+              if (card) {
+                var w = Math.round(card.getBoundingClientRect().width);
+                if (w > 0) setCardWidth(w);
+              }
+            }
+            measure();
+            var ro = null;
+            var dock = document.querySelector('[data-composer-dock]');
+            var card = dock ? dock.parentElement : null;
+            if (card && window.ResizeObserver) {
+              ro = new ResizeObserver(measure);
+              ro.observe(card);
+            }
+            window.addEventListener('resize', measure);
+            return function() {
+              if (ro) ro.disconnect();
+              window.removeEventListener('resize', measure);
+            };
           }, []);
 
           // Poll the Host for this session's Task Plan (strict per-session).
@@ -405,15 +433,12 @@ window.__ModuleLoader__.load({
             return ReactDOM.createPortal(panel, document.body);
           }
           if (isSide) return panel;
-          // Bottom layout: own full-width row below the composer info row,
-          // widened with negative margins to exactly match the prompt input
-          // card (the dock is inset by 4x --dsh-composer-dock-inset).
+          // Bottom layout: own row below the composer info row, width measured
+          // live from the prompt input card (follows any screen size).
           return h('div', {
             style: {
-              width: 'calc(100% + var(--dsh-composer-dock-inset, 0px) * 4)',
-              marginLeft: 'calc(var(--dsh-composer-dock-inset, 0px) * -2)',
-              marginRight: 'calc(var(--dsh-composer-dock-inset, 0px) * -2)',
-              maxWidth: 'var(--dsh-composer-card-max-width, none)',
+              width: cardWidth ? cardWidth + 'px' : '100%',
+              margin: '6px auto 2px',
               order: 99,
               display: 'flex',
             },
