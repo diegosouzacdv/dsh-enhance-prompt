@@ -268,14 +268,14 @@ window.__ModuleLoader__.load({
 
           function statusIcon(s) {
             if (s === 'completed') {
-              return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, style: { flexShrink: 0, filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-primary) 60%, transparent))' } },
+              return h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, style: { flexShrink: 0, filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-primary) 60%, transparent))' } },
                 h('circle', { cx: 8, cy: 8, r: 7, fill: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 18%, transparent)', stroke: 'var(--dsw-alias-state-success-primary)', strokeWidth: 1.5 }),
                 h('path', { d: 'M4.8 8.2l2.2 2.2 4.2-4.6', fill: 'none', stroke: 'var(--dsw-alias-state-success-primary)', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }));
             }
             if (s === 'in_progress') {
               return h('span', {
                 style: {
-                  width: 14, height: 14, flexShrink: 0, borderRadius: '50%',
+                  width: 16, height: 16, flexShrink: 0, borderRadius: '50%',
                   background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, transparent)',
                   border: '1.5px solid var(--dsw-alias-state-warn-primary)',
                   boxShadow: '0 0 5px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 70%, transparent)',
@@ -285,7 +285,7 @@ window.__ModuleLoader__.load({
               });
             }
             return h('span', {
-              style: { width: 14, height: 14, flexShrink: 0, borderRadius: '50%', border: '1.5px solid var(--dsw-alias-state-idle-primary)', display: 'inline-block' },
+              style: { width: 16, height: 16, flexShrink: 0, borderRadius: '50%', border: '1.5px solid var(--dsw-alias-state-idle-primary)', display: 'inline-block' },
             });
           }
 
@@ -337,10 +337,10 @@ window.__ModuleLoader__.load({
               'aria-label': label,
               style: {
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                height: 20, minWidth: 20, padding: '0 4px', borderRadius: 5,
+                height: 26, minWidth: 26, padding: '0 6px', borderRadius: 6,
                 border: '1px solid var(--dsw-alias-border-l1)',
                 background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 8%, transparent)',
-                color: color || 'var(--dsw-alias-label-secondary)', cursor: 'pointer', fontSize: 10, fontWeight: 700,
+                color: color || 'var(--dsw-alias-label-secondary)', cursor: 'pointer', fontSize: 12, fontWeight: 700,
                 fontFamily: 'monospace', lineHeight: 1, transition: 'all 0.15s', flexShrink: 0,
               },
               onMouseEnter: function(e) { e.currentTarget.style.borderColor = 'var(--dsw-alias-brand-primary)'; e.currentTarget.style.color = 'var(--dsw-alias-brand-primary)'; },
@@ -350,18 +350,18 @@ window.__ModuleLoader__.load({
 
           // ----- Panel geometry per layout -----
           var panelStyle = {
-            borderRadius: 10,
+            borderRadius: 12,
             border: '1px solid var(--dsw-alias-border-l2)',
             background: 'var(--dsw-alias-bg-layer-1)',
             boxShadow: '0 0 8px color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent)',
-            fontSize: 12,
+            fontSize: 13,
             color: 'var(--dsw-alias-label-primary)',
             overflow: 'hidden',
           };
           if (isSide) {
             panelStyle.position = 'fixed';
-            panelStyle.width = 280;
-            panelStyle.maxHeight = 'min(62vh, 520px)';
+            panelStyle.width = 310;
+            panelStyle.maxHeight = 'min(64vh, 560px)';
             panelStyle.zIndex = 2147483000;
             panelStyle.display = 'flex';
             panelStyle.flexDirection = 'column';
@@ -371,32 +371,32 @@ window.__ModuleLoader__.load({
             if (layout === 'left-bottom') { panelStyle.left = 14; panelStyle.bottom = 14; }
             if (layout === 'left-top') { panelStyle.left = 14; panelStyle.top = 56; }
           } else {
-            panelStyle.margin = '6px 0 2px';
+            panelStyle.margin = '8px 0 2px';
             panelStyle.width = '100%';
           }
 
-          var listMaxHeight = isSide ? 'calc(min(62vh, 520px) - 36px)' : 220;
+          var listMaxHeight = isSide ? 'calc(min(64vh, 560px) - 46px)' : 300;
 
           var panel = h('div', { style: panelStyle },
             // Header
             h('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 7, padding: '7px 10px', cursor: 'pointer', flexShrink: 0 },
+              style: { display: 'flex', alignItems: 'center', gap: 9, padding: '10px 14px', cursor: 'pointer', flexShrink: 0 },
               onClick: function() { setExpandedOverride(!expanded); },
             },
-              h('svg', { viewBox: '0 0 24 24', width: 14, height: 14, fill: 'none', stroke: 'var(--dsw-alias-state-warn-primary)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent))', flexShrink: 0 } },
+              h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'var(--dsw-alias-state-warn-primary)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent))', flexShrink: 0 } },
                 h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent)' })),
-              h('span', { style: { fontWeight: 700, fontSize: 11, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, 'Task Plan'),
+              h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, 'Task Plan'),
               isLive
-                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 3, fontSize: 9, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
-                    h('span', { style: { width: 6, height: 6, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
+                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
+                    h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
                     'LIVE')
-                : h('span', { style: { fontSize: 9, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
+                : h('span', { style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
               // Expand/collapse — alone on the left side
               iconBtn('toggle', expanded ? 'Collapse task list' : 'Expand task list', function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
               // Weighted progress bar
-              h('div', { style: { flex: 1, height: 7, borderRadius: 4, background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent)', overflow: 'hidden', minWidth: 40 } },
+              h('div', { style: { flex: 1, height: 10, borderRadius: 5, background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent)', overflow: 'hidden', minWidth: 40 } },
                 h('div', { style: {
-                  width: pct + '%', height: '100%', borderRadius: 4,
+                  width: pct + '%', height: '100%', borderRadius: 5,
                   background: allDone
                     ? 'var(--dsw-alias-state-success-primary)'
                     : 'linear-gradient(90deg, var(--dsw-alias-brand-primary), var(--dsw-alias-state-warn-primary))',
@@ -405,7 +405,7 @@ window.__ModuleLoader__.load({
                     : '0 0 5px color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, transparent)',
                   transition: 'width 0.5s ease',
                 } })),
-              h('span', { style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
+              h('span', { style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
               iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], 'var(--dsw-alias-brand-primary)'),
               iconBtn('clear', 'Clear all tasks and stop the agent (asks for confirmation)', clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
@@ -415,7 +415,7 @@ window.__ModuleLoader__.load({
             ),
 
             // Rows
-            expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '4px 10px 8px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
+            expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '6px 14px 10px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
               rows.map(function(row, idx) {
                 var deps = row.dependsOn || [];
                 var isAuto = !!row.auto;
@@ -428,39 +428,39 @@ window.__ModuleLoader__.load({
                 return h('div', {
                   key: row.id + '-' + idx,
                   style: {
-                    display: 'flex', alignItems: 'flex-start', gap: 7,
-                    padding: '4px 0',
-                    marginLeft: deps.length ? 8 : 0,
+                    display: 'flex', alignItems: 'flex-start', gap: 8,
+                    padding: '6px 0',
+                    marginLeft: deps.length ? 10 : 0,
                     borderLeft: deps.length ? '2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent)' : isAuto ? '2px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' : '2px solid transparent',
                     opacity: row.status === 'pending' && blocked ? 0.5 : 1,
                     transition: 'opacity 0.3s',
                   },
                 },
-                  h('span', { style: { display: 'flex', paddingTop: 2 } }, statusIcon(row.status)),
+                  h('span', { style: { display: 'flex', paddingTop: 1 } }, statusIcon(row.status)),
                   h('span', {
                     style: {
-                      flex: 1, lineHeight: 1.5, fontSize: 12,
+                      flex: 1, lineHeight: 1.5, fontSize: 13,
                       textDecoration: row.status === 'completed' ? 'line-through' : 'none',
                       color: row.status === 'completed' ? 'var(--dsw-alias-label-secondary)' : isAuto ? 'var(--dsw-alias-state-error-primary)' : row.status === 'in_progress' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-primary)',
                     },
                   },
-                    h('span', { style: { fontFamily: 'monospace', fontSize: 9, color: isAuto ? 'var(--dsw-alias-state-error-primary)' : accent, marginRight: 5 } }, row.id),
+                    h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: isAuto ? 'var(--dsw-alias-state-error-primary)' : accent, marginRight: 6 } }, row.id),
                     row.content,
                     isAuto ? h('span', {
                       title: 'Auto-injected by error detection',
-                      style: { fontFamily: 'monospace', fontSize: 8, color: 'var(--dsw-alias-state-error-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent)', borderRadius: 3, padding: '0 3px', marginLeft: 5, whiteSpace: 'nowrap' },
+                      style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-state-error-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
                     }, 'auto') : null),
                   deps.length ? h('span', {
                     title: 'Depends on: ' + deps.join(', '),
-                    style: { fontFamily: 'monospace', fontSize: 8, color: 'var(--dsw-alias-brand-primary)', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 25%, transparent)', borderRadius: 3, padding: '0 3px', whiteSpace: 'nowrap', flexShrink: 0, marginTop: 1 },
+                    style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-brand-primary)', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 25%, transparent)', borderRadius: 4, padding: '1px 5px', whiteSpace: 'nowrap', flexShrink: 0, marginTop: 1 },
                   }, '⇠' + deps.join(',')) : null,
                   row.estimate ? h('span', {
                     title: 'Estimated ~' + row.estimate + ' min',
-                    style: { fontFamily: 'monospace', fontSize: 8, color: 'var(--dsw-alias-label-secondary)', flexShrink: 0, marginTop: 2 },
+                    style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', flexShrink: 0, marginTop: 2 },
                   }, '~' + row.estimate + 'm') : null,
                   h('span', {
                     title: 'Effort weight ' + row.weight + '/5',
-                    style: { fontFamily: 'monospace', fontSize: 8, color: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 70%, transparent)', flexShrink: 0, marginTop: 2, letterSpacing: '-1px' },
+                    style: { fontFamily: 'monospace', fontSize: 10, color: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 70%, transparent)', flexShrink: 0, marginTop: 2, letterSpacing: '-1px' },
                   }, '●'.repeat(row.weight)),
                 );
               })) : null,
