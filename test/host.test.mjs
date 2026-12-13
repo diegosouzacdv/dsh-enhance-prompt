@@ -640,3 +640,51 @@ test('malformed bodies are rejected with 400/413, never a confusing 500', async 
   assert.equal(big.status, 413)
   assert.equal((await h.http('PATCH', '/plugin/enhance-prompt', JSON.stringify({ sessionId: 5, taskPlan: true }))).status, 200)
 })
+
+
+// --- system-test cycle 1 additions (skill system-test, uncommitted version; gate approved 2026-12-13) ---
+
+test('[S-08] /enhance success returns Task Management text but does NOT create or update the plan', async () => {
+  const h = harness({ planText: PLAN })
+  h.addAgent('s1')
+  const r = await h.runCommand('build the api please')
+  assert.equal(r.kind, 'success')
+  assert.match(r.text, /## Task Management/)
+  assert.match(r.text, /Create the schema/)
+  const g = (await h.get('s1')).json
+  assert.equal(g.planId, null)
+  assert.ok(!g.tasks || g.tasks.length === 0)
+})
+
+test('[S-21/S-22] auto plan bypasses the manual rate limiter; the manual limit stays global', async () => {
+  const h = harness()
+  h.addAgent('s1'); h.addAgent('s2')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's2', taskPlan: true })
+  // a successful manual enhancement opens the global 3 s window
+  const ok = await h.http('POST', '/plugin/enhance-prompt', { text: LONG, sessionId: 's1' })
+  assert.equal(ok.status, 200)
+  // S-22: within the window another session's manual call is still limited (global limit)
+  const other = await h.http('POST', '/plugin/enhance-prompt', { text: LONG, sessionId: 's2' }, { advance: false })
+  assert.equal(other.status, 500)
+  assert.match(other.json.error, /Rate limited/)
+  // S-21: an auto plan right after the manual success bypasses the limiter
+  const before = h.llmCalls.length
+  userMsg(h, 's2', LONG)
+  await sleep(50)
+  assert.equal(h.llmCalls.length, before + 1)
+  const g = (await h.get('s2')).json
+  assert.equal(g.source, 'plan')
+})
+
+test('[S-12] input cap boundary: exactly 10000 chars intact, 10001 truncated with a marker', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  const exact = 'x'.repeat(10000)
+  await h.http('POST', '/plugin/enhance-prompt', { text: exact, sessionId: 's1' })
+  assert.equal(h.llmCalls.at(-1).messages[0].content[0].text.length, exact.length)
+  assert.doesNotMatch(h.llmCalls.at(-1).messages[0].content[0].text, /truncated — prompt exceeded/)
+  const over = 'y'.repeat(10001)
+  await h.http('POST', '/plugin/enhance-prompt', { text: over, sessionId: 's1' })
+  assert.match(h.llmCalls.at(-1).messages[0].content[0].text, /truncated — prompt exceeded/)
+})
