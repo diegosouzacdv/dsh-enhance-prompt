@@ -34,5 +34,6 @@ build/
 AGENTS.md
 CLAUDE.md
 package-lock.json
+__local_hashes.json
 ~/
 
