@@ -192,6 +192,8 @@ test('module registration: slots, metadata, disposers (also when a slot returns 
   assert.deepEqual(Array.from(e.loadedModule.inject), ['slots'])
   assert.equal(e.metas['enhance-prompt-task-panel'].name, 'conversation.composer.dock'); assert.equal(e.metas['enhance-prompt-task-panel'].order, 30)
   assert.equal(e.metas['enhance-prompt-task-panel'].inject('abc').sessionId, 'abc')
+  assert.equal(e.metas['enhance-prompt'].name, 'conversation.input.right')
+  assert.equal(e.metas['enhance-prompt'].inject('abc').sessionId, 'abc')
   e.disposeAll()
   assert.equal(e.disposed.length, 2)
   const bad = env({ badDisposer: true }); bad.disposeAll()
@@ -517,4 +519,20 @@ test('bridge: edits made while waiting (replace confirmation), blocked phase, an
   f.fetchHandler = () => jsonRes({ enhanced: 'from dom' }); enhanceBtn(fa.tree).props.onClick(); await settle(); assert.equal(fprops.inputActions.last, 'from dom')
   // the boundary without onFail handler
   const e5 = env(); const a5 = e5.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 'd', occurrences: [], phase: 'plain' }) })); a5.rerender()
+})
+
+
+test('[S-04b] detail mode always starts on Deep and is never persisted (fresh mounts stay Deep)', async () => {
+  const e = env(); e.fallbackEditor = editorEl('p')
+  const app = e.mount('enhance-prompt', btnProps())
+  const toggle = () => byLabel(app.tree, 'Toggle enhancement detail level')
+  assert.match(toggle().props.title, /Deep/)
+  toggle().props.onClick(); await settle()
+  assert.match(toggle().props.title, /Quick/)
+  // nothing was written to localStorage: the detail level is not persisted
+  assert.equal([...e.ls.keys()].filter((k) => /detail/i.test(k)).length, 0)
+  // a fresh mount (new session/page) starts on Deep again
+  const f = env(); f.fallbackEditor = editorEl('p')
+  const fa = f.mount('enhance-prompt', btnProps())
+  assert.match(byLabel(fa.tree, 'Toggle enhancement detail level').props.title, /Deep/)
 })
