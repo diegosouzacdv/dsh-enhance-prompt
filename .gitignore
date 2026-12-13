@@ -26,3 +26,6 @@ build/
 
 # DSH profile data
 .dsh/
+/.agents
+/.claude
+__local_hashes.json
