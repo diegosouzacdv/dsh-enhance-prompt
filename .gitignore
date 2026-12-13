@@ -26,3 +26,13 @@ build/
 
 # DSH profile data
 .dsh/
+
+# Agent/tooling artifacts from parallel sessions
+.agents/
+.claude/
+.local/
+AGENTS.md
+CLAUDE.md
+package-lock.json
+~/
+

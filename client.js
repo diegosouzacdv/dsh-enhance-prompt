@@ -982,6 +982,7 @@ window.__ModuleLoader__.load({
             id: 'enhance-prompt',
             order: 5,
             label: 'Enhance prompt',
+            inject: function(sessionId) { return { sessionId: sessionId }; },
           }, EnhancePromptButton);
         });
 
