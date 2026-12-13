@@ -106,7 +106,7 @@ Listener único em `ctx.on('session/event', (session, event) => …)`. Formatos 
 
 | Evento | Payload (`event.data`) | Ação |
 |---|---|---|
-| `user/message` | `UserMessage` com `source: { kind }` obrigatório | Prompt direto = `source.kind === 'user'`. Se o toggle está ligado, o texto tem ≥ 8 chars e o prompt é direto → **auto-plano** (cooldown 5 s/sessão, fire-and-forget). Contexto injetado, lembretes, continuações de goal e mensagens entre agentes também são `user/message`, mas com outro `kind`, e **não** disparam plano |
+| `user/message` | `UserMessage` com `source: { kind }` obrigatório | Prompt direto = `source.kind === 'user'`. Se o toggle está ligado, o texto passa no filtro do `autoPlan` (`smart`: ≥ `autoPlanMinChars`, default 40, piso configurável 8; `always`: sem piso) e o prompt é direto → **auto-plano** (cooldown 5 s/sessão, fire-and-forget). Contexto injetado, lembretes, continuações de goal e mensagens entre agentes também são `user/message`, mas com outro `kind`, e **não** disparam plano |
 | `tool/call` | `{ turn, step, callId, name, arguments: string }` | **Log-only e gravado ANTES da execução.** Serve só para lembrar `callId → name`. Nunca espelha o `todo_write`: a validação ainda não rodou e uma lista rejeitada apareceria como se tivesse sido gravada |
 | `tool/result` | `{ message: { toolCallId, isError? }, error?: { name, code } }` | **Auto-correção**: se `isError` (ou `error`), injeta `Debug: fix failing <tool> call`. Ignora cancelamentos e negações de política (`ABORT`, `DENIED`, `REJECTED`, `CANCEL`, `BLOCKED` no `code`/`name`) e falhas do próprio `todo_write` (o modelo já vê o erro) |
 | `todo/write` | `{ todos: TodoItem[] }` | Snapshot commitado e **autoritativo** (last-write-wins). Único caminho que altera a lista ao vivo |
@@ -309,7 +309,7 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | Body HTTP máx. | 100 KB (413) |
 | Timeout LLM | 120 s |
 | Rate limit (aprimoramento manual) | 1 req / 3 s, **global** (variável de módulo, não por sessão); auto-plano ignora |
-| Auto-plano | cooldown 5 s/sessão, texto ≥ 8 chars |
+| Auto-plano | cooldown 5 s/sessão; `smart`: texto ≥ `autoPlanMinChars` (default 40, piso 8) · `always`: sem piso |
 | Geração do LLM (`parseTaskList`) | ≤ 30 tasks, `content` ≤ 300 chars, ≤ 5 `dependsOn` por task |
 | Content-Type | `application/json` obrigatório (415) |
 | CORS | `Allow-Origin: *`, métodos `GET, POST, PATCH, DELETE, OPTIONS` |

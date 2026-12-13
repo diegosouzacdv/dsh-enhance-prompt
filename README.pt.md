@@ -255,7 +255,7 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
 | `includeContext` | `boolean` | `true` | Incluir contexto de conversa + workspace (só modo deep) |
 | `maxContextMessages` | `number` | `10` | Máximo de mensagens recentes como contexto |
 | `systemPrompt` | `string` | `""` | System prompt customizado para os dois modos (vazio = prompts Deep/Quick built-in). As instruções do `<task_list>` continuam sendo anexadas |
-| `autoPlan` | `string` | `"smart"` | `smart` = só prompts que podem usar um plano; `always` = todo prompt direto de 8+ caracteres; `off` = nunca |
+| `autoPlan` | `string` | `"smart"` | `smart` = só prompts que podem usar um plano (piso de tamanho: `autoPlanMinChars`); `always` = todo prompt direto, sem piso de tamanho; `off` = nunca |
 | `autoPlanDetailLevel` | `string` | `"quick"` | Contexto dos auto-planos (`quick` = nenhum) |
 | `autoPlanMinChars` | `number` | `40` | `smart`: prompts menores são ignorados |
 | `autoPlanMaxPerHour` | `number` | `30` | Auto-planos por sessão por hora; `0` = sem limite |
