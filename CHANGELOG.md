@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Docs and test-coverage fixes found by a full system-test cycle (skill `system-test` 1.1.2, 2026-12-13).
+
+### Fixed
+- **Docs disagreed with the code on the auto-plan length floor**: `autoPlan: always` plans **every** direct prompt (no length floor — the "8+ chars" claim was wrong); the `smart` filter floor is `autoPlanMinChars` (default **40**, minimum 8 — not 8). Updated `README.md`, `README.pt.md` and `docs/TECHNICAL.md` (event table and limits table)
+
+### Added
+- Regression assertions for the documented slot `inject` session-identity hook of the composer card (`client.js`): `client.js` is back to **100% lines/branches/functions** in `npm run coverage` (suite now at 104 tests)
+
 ## [1.6.2] - 2026-12-12
 
 Persistence hardening and full test coverage.
