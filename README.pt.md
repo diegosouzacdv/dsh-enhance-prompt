@@ -43,7 +43,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **🔒 Isolamento por sessão** — cada sessão vê apenas o próprio plano (`sessionId` exato via hook `inject` do slot)
 - **💾 Persistência durável** — planos, status ao vivo e preferências são salvos em `<profile>/enhance-prompt-state.json` (escrita atômica, retenção de 7 dias) e **sobrevivem a reinícios**
 - **🎨 Segue o tema** — todas as cores usam tokens de tema do DSH (`--dsw-alias-*`); o plugin acompanha o tema claro/escuro aplicado, com zero cores hardcoded
-- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo (cartão de 310px cujo header quebra linha, para nenhum controle ficar fora de alcance)
+- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo (cartão de 310px cujo header quebra linha, para nenhum controle ficar fora de alcance; a linha quebrada fica centralizada)
 - **📤 Exportação** — baixe o log de tarefas em **Markdown** ou **JSON** (status, pesos, estimativas, dependências, timestamps)
 - **🗑️ Limpeza segura** — o botão ⌫ pede confirmação antes de apagar o plano e parar o agente
 

@@ -43,7 +43,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
 - **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
 - **🎨 Theme-aware** — every color uses DSH theme tokens (`--dsw-alias-*`); the plugin follows the applied light/dark theme with zero hardcoded colors
-- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom (a 310px card whose header wraps, so every control stays reachable)
+- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom (a 310px card whose header wraps, so every control stays reachable; the wrapped line is centred)
 - **📤 Export** — download the task log as **Markdown** or **JSON** (statuses, weights, estimates, dependencies, timestamps)
 - **🗑️ Safe clear** — the ⌫ button asks for confirmation before wiping the plan and stopping the agent
 
