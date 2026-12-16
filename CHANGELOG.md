@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-16
+
+### Added
+- **Task Plan tracking in any preset**: presets that mount no `@deepseek-ai/dsh-tool-todo` (e.g. `minimal`) now get a plugin-provided `todo_write` — same name, schema, description, `todo/write` event and model result as DSH's own tool — built with `defineTool` from the new **optional peer** `@deepseek-ai/dsh-tools` and offered through an `AgentToolRegistry` included once in `ctx.tools`. A session only sees it when its own preset layer does not provide `todo_write` (the preset's own tool shadows an inherited one, so standard sessions are untouched); the per-agent decision is (re)evaluated on `agent/created` and at every `turn/start` — before the turn's tools are captured — so a preset switch on a blank session flips the shim in both directions. Invalid lists are rejected with the same value rules as dsh-tool-todo (trimmed, non-empty, unique content) and a call without an owning agent answers `ToolContextUnavailableError`, before anything is written
+- **Plan delivery by inbox under a complete persona**: sessions whose latest `system/message` carries `source.complete === true` (the persona replaced the whole prompt, so every dynamic context is dropped) now receive the pending plan tasks as an injected user message (`agent.inject`, source kind `enhance-prompt:task-plan`, notice form) — once per plan revision, until the model's `todo_write` acknowledges them. The injected message never triggers an auto plan; after a host restart the complete mode is read once from the session log. Standard personas keep the dynamic prompt context and manual enhances keep the instructions inside the prompt itself
+- **Graceful degradation**: where `@deepseek-ai/dsh-tools` is absent (older hosts, bare runs), `loadDshTools()` resolves `null` and the plugin loads exactly as before — committed `todo/write` tracking only. The package is declared as an optional peer dependency, which the DSH resolver requires in order to route it for linked plugins
+
+### Tests
+- Loader-hook shims for the DSH tool peers (`test/shims/`, wired into `test` and `coverage` via `--import ./test/shims/register.mjs`): scenario tests for the shim (per-agent visibility, preset shadowing, `turn/start` resync, execution and validation) and the inbox delivery (complete persona, once per revision, log read after restart, no injection for standard sessions or toggle off, no-`ctx.tools` fallback); coverage tests for every guard branch (failing `tools.get`/`include`, no `get`, throwing getter, `set` failure, log read failure, inject failure with retry, no pending plan, agent without `inject`, malformed peer exports, singular summary). `npm test` now runs 1067 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+
 ## [1.7.0] - 2026-12-16
 
 ### Added

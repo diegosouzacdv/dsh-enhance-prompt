@@ -110,6 +110,8 @@ Listener único em `ctx.on('session/event', (session, event) => …)`. Formatos 
 | `tool/call` | `{ turn, step, callId, name, arguments: string }` | **Log-only e gravado ANTES da execução.** Serve só para lembrar `callId → name`. Nunca espelha o `todo_write`: a validação ainda não rodou e uma lista rejeitada apareceria como se tivesse sido gravada |
 | `tool/result` | `{ message: { toolCallId, isError? }, error?: { name, code } }` | **Auto-correção**: se `isError` (ou `error`), injeta `Debug: fix failing <tool> call`. Ignora cancelamentos e negações de política (`ABORT`, `DENIED`, `REJECTED`, `CANCEL`, `BLOCKED` no `code`/`name`) e falhas do próprio `todo_write` (o modelo já vê o erro) |
 | `todo/write` | `{ todos: TodoItem[] }` | Snapshot commitado e **autoritativo** (last-write-wins). Único caminho que altera a lista ao vivo |
+| `turn/start` | `{ turn, … }` | **v1.8.0**: o primeiro step do turno captura as tools logo depois deste evento → reavalia o shim `todo_write` por agente (troca de preset em sessão vazia) |
+| `system/message` | `{ message: { source: { kind: 'system-prompt', complete?, reset?, … } } }` | **v1.8.0**: `source.complete === true` = persona completa (todo contexto dinâmico descartado) → marca a sessão e entrega o plano pendente por `agent.inject` |
 
 Listeners separados: `ctx.on('agent/error', { agent, turn, step, error })` → `Debug: investigate agent error (turn N)` (ignora `AbortError`) e `ctx.on('subagent/start', info)` (ver 3.6).
 
@@ -129,6 +131,16 @@ Regras da auto-correção: máx. **3** tasks `auto` por plano, dedup por conteú
 2. **Fuzzy, um-para-um**: similaridade (1 = igual; 0,75–1 = um contém o outro, com 8+ chars; senão Jaccard de palavras) ≥ 0,5, com pequeno bônus de posição. Cada task do plano é usada uma única vez. Acima de 250.000 comparações só vale a passada 1.
 
 Como o vínculo é persistido, o modelo pode reescrever ou reordenar a task depois sem perder peso nem dependências. O texto de `## Task Management` pede ao modelo para copiar cada task exatamente como listada.
+
+### 3.3.2 Rastreio em qualquer preset: shim `todo_write` e entrega por inbox (v1.8.0)
+
+Duas lacunas descobertas ao vivo: um preset **sem** `@deepseek-ai/dsh-tool-todo` (ex.: `minimal`) não oferece `todo_write` ao modelo, e uma persona com `complete: true` (o prompt inteiro substituído) descarta **todo** contexto dinâmico — o painel congelava em `PLAN 0/N` com `source=plan` e `todos=null`. O plugin cobre os dois casos, e só onde eles existem:
+
+**Shim `todo_write`** — na ativação o plugin registra sua própria `todo_write` num `AgentToolRegistry` (`@deepseek-ai/dsh-tools/pipeline`) incluído **uma única vez** em `ctx.tools.include(...)`: o registro entra na visão herdada de todos os agentes (as restrições do preset continuam valendo), mas cada agente só vê a tool **depois** de `registry.set(agent, ['todo_write'])`. A definição é construída com o `defineTool` do próprio DSH e reproduz o contrato de `dsh-tool-todo`: mesmo nome, schema (`todos[]` com `content`/`status` enum), descrição, lista canônica (trim, não vazio, sem duplicados) gravada como evento `todo/write`, e resultado com contagens + `render` + `presentCall` — o listener existente e o painel não mudam nada. Como a camada **própria** do preset sombreia a herdada, `syncTodoShim(agent)` decide por agente a partir de `ctx.tools.get('todo_write', agent)`: respondendo a própria shim → nada a fazer; respondendo uma tool do preset (sessão padrão) → `set(agent, [])`, sai da frente; respondendo `undefined` (preset sem a tool) → `set(agent, ['todo_write'])`. A decisão é (re)avaliada em `agent/created` — callback **serial e awaited**: um throw falharia a criação do agente, então é protegido — e a cada `turn/start`, antes da captura de tools do turno, o que cobre troca de preset em sessão vazia nos dois sentidos. Uma chamada sem agente próprio responde `ToolContextUnavailableError` (a lista é estado por sessão).
+
+**Plano por inbox (persona completa)** — sessões cujo último `system/message` traz `source.complete === true` não veem o contexto dinâmico. Para elas, as `dueTasks` pendentes são entregues como mensagem de usuário injetada: `agent.inject({ id: randomUUID(), role: 'user', content: [{ type: 'text', text: '## Task Management\n…' }], source: { kind: 'enhance-prompt:task-plan', form: 'notice', summary: 'Task plan: N task(s) to track with todo_write' } })`. A mensagem fica pendente no inbox e entra no próximo step admitido; por ter `kind` próprio, **não** dispara auto-plano. A entrega acontece uma **vez por revisão** do plano (assinatura = conteúdos das `dueTasks`) e é repetida quando o plano muda; o toggle precisa estar ligado. Após um restart do host nenhum `system/message` novo chega: o modo é lido **uma vez por sessão** do log (`session.snapshotEvents()`, último `system/message`). Sessões padrão continuam usando o contexto dinâmico; enhance manual continua embutindo as instruções no próprio prompt (nada é injetado).
+
+**Resolução do peer** — as APIs vêm de `@deepseek-ai/dsh-tools` + `/pipeline`, declaradas como peer **opcional** no `package.json` (o resolver do DSH só roteia `@deepseek-ai/*` de pacote linkado se o nome estiver em `peerDependencies`). Onde o pacote não existe (host antigo, teste sem loader hook), `loadDshTools()` devolve `null` e o plugin carrega como antes — só o rastreio commitado, sem shim nem injeção. `dispose` remove o registro incluído, o listener de `agent/created` e os estados da persona.
 
 ### 3.4 Persistência
 
@@ -248,6 +260,10 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | `ctx.on('agent/error', { agent, turn, step, error })` | Erros de step/turn |
 | `ctx.on('subagent/start', { runId, provider, parentSessionId, id, local })` | Liga a sessão do filho à do pai (3.6) |
 | `ctx.systemPrompt.context({ name, order, text, interpolate })` | Contexto dinâmico durável (instruções do auto-plano); `text(assembleCtx)` recebe `assembleCtx.agent` |
+| `ctx.tools.include(registry)` / `ctx.tools.get(name, agent)` | Registro do shim na visão herdada dos agentes; `get` por agente decide a visibilidade (a camada própria do preset sombreia a herdada) |
+| `AgentToolRegistry` (`@deepseek-ai/dsh-tools/pipeline`) + `defineTool` (`@deepseek-ai/dsh-tools`) | Shim `todo_write` mostrado por agente via `registry.set(agent, names)`; validação de schema e erros `ToolArgsError`/`ToolContextUnavailableError` |
+| `ctx.on('agent/created', { agent })` | Callback serial/awaited na criação do agente: sincroniza o shim (protegido — um throw falharia a criação) |
+| `agent.inject(UserMessage)` | Entrega do plano por inbox na persona completa (`form: 'notice'`, `kind` próprio; fica pendente até o próximo step) |
 | `agent.cancel({ kind: 'user' })` / `ctx.subagents.interrupt(id, { kind: 'user' })` | Parar o trabalho (⌫); `Agent` não tem `stop()` nem `interrupt()` |
 | `session.deriveMessages()` / `session.snapshotEvents()` | Histórico para o contexto Deep e reconciliação; `session.events`, `session.log` e `readEvents()` não existem |
 | `ctx.subagents.namesOf(agent)` | Nome do subagente (opcional) |
@@ -313,6 +329,8 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | 43 | Nos quatro layouts laterais o painel é um cartão fixo de 310px com `overflow: hidden`, mas o header era um flex `nowrap` com título, modo, toggle, barra, contadores e 5 botões — todos `flexShrink: 0`: os controles finais (layout, ⌫, MD, `{}`, ×) eram cortados e o usuário perdia o único caminho de volta ao layout `bottom` | Header com `flex-wrap: wrap` + `row-gap` 6px nos layouts laterais; `bottom` segue numa linha (checagem ao vivo v1.6.4, item g) |
 | 44 | Resposta não-2xx do `GET` era parseada como JSON: o corpo `{"error": …}` (sem `planId`) caía no ramo "sem plano" e **escondia o painel**; `fetch` rejeitado mantinha o snapshot antigo sem nada no console — um 500 ao vivo congelou o painel em `0/6` sem pista | O poll reporta `HTTP <status> <corpo>` / rejeição / corpo malformado no console, **mantém** o último estado e o stamp `since`, e recupera no próximo poll bom; corpo de erro nunca é tratado como "sem plano" |
 | 45 | `lastTodoWriteFromLog` e `reconcileFromLog` tinham `catch {}` bare: a causa de uma leitura de log falhando (sessão fria logo após restart do host) sumia; e o `GET` podia responder 500 bruto pelo `catch` da rota | Causa logada nos dois pontos; o `GET` é autocontido: qualquer throw é logado **com stack** e respondido com **200** e plano vazio (corpo sempre parseável, mesmo com headers já enviados) |
+| 46 | Preset `minimal` não monta `@deepseek-ai/dsh-tool-todo` e persona `complete: true` descarta todo contexto dinâmico: o painel congelava em `PLAN 0/N` (`source=plan`, sem todos) — o modelo nunca recebia as instruções | Shim `todo_write` por agente num `AgentToolRegistry` incluído em `ctx.tools` (visível só onde o preset não traz a tool) + entrega das `dueTasks` por `agent.inject` quando o último `system/message` marca a persona como completa (v1.8.0, ver 3.3.2) |
+| 47 | O resolver do DSH só roteia `@deepseek-ai/*` de pacote linkado se o nome estiver declarado em `peerDependencies` do plugin — sem isso o import do peer falha em produção apesar de passar nos testes com hook | Peer **opcional** `@deepseek-ai/dsh-tools` no `package.json`; onde ele falta, `loadDshTools()` = `null` degrada sem quebrar (v1.8.0) |
 
 ---
 
@@ -363,6 +381,7 @@ Efeito líquido: o plugin **aumenta** o consumo (chamadas extras, instruções n
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/todo.md>
 - **`@deepseek-ai/dsh-tool-todo`** — contrato do `todo_write` (substituição de lista inteira, validação, projeção `todos`, reminders)
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/todo/tool-todo/README.md>
+- **`@deepseek-ai/dsh-tools` + `/pipeline`** — `defineTool` (schema, `ToolArgsError`, `ToolContextUnavailableError`) e `AgentToolRegistry` (tools por agente, `set(agent, names)`) usados pelo shim (3.3.2)
 - **Grupo `packages/todo`** — mapa do grupo e pacotes
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/todo/README.md>
 - **System Prompt Assembly** — `ctx.systemPrompt`, seções, contextos, `AssembleContext`
@@ -380,7 +399,7 @@ Efeito líquido: o plugin **aumenta** o consumo (chamadas extras, instruções n
 - **Tool Execution Pipeline** — ordem `tool/call` → execução → `tool/result`
   <https://zread.ai/deepseek-ai/deepseek-harness/17-tool-execution-pipeline>
 
-Os formatos acima foram conferidos contra o código-fonte do **DSH 44.7.0** instalado (`dsh-session`, `dsh-agent`, `dsh-subagent`, `dsh-system-prompt`, `dsh-tool-todo`, `dsh-llm`). Divergência conhecida da doc mais nova: `AssembleContext.session` (44.7.0 expõe `agent`).
+Os formatos acima foram conferidos contra o código-fonte do DSH instalado (`dsh-session`, `dsh-agent`, `dsh-subagent`, `dsh-system-prompt`, `dsh-tool-todo`, `dsh-llm`, e — desde a v1.8.0 — `dsh-tools`/`dsh-tools/pipeline`: `AgentToolRegistry.set`, sombreamento de camadas em `ctx.tools.get`, `agent/created` serial, `agent.inject`). Divergência conhecida da doc mais nova: `AssembleContext.session` (o instalado expõe `agent`).
 
 ### Documentação do DSH usada pelo Enhance Prompt
 

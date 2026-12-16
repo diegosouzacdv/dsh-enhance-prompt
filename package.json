@@ -25,8 +25,8 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
-    "coverage": "node --test --experimental-test-coverage test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
+    "test": "node --import ./test/shims/register.mjs --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
+    "coverage": "node --import ./test/shims/register.mjs --test --experimental-test-coverage test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
     "release": "npm test && npm publish && git push"
   },
   "exports": {
@@ -48,7 +48,13 @@
     "LICENSE"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.0"
+    "@deepseek-ai/cordis": ">=4.0.0",
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
   },
   "dsh": {
     "bundle": {

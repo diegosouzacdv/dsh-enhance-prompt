@@ -17,7 +17,7 @@ No PRD yet: product intent lives in `README.md` and `docs/TECHNICAL.md` (technic
 | Host framework | Cordis via DSH (peer dep `@deepseek-ai/cordis >=4.0.0`), audited against DSH 44.7.0 |
 | Client | Plain browser script loaded by `window.__ModuleLoader__`, React from DSH (`React.createElement`, no JSX, no build) |
 | Tests | `node:test` + `node:assert/strict`, built-in coverage (`--experimental-test-coverage`) |
-| Dependencies | None at runtime; no lockfile |
+| Dependencies | None at runtime; optional peer `@deepseek-ai/dsh-tools` (resolved from the DSH installation); no lockfile |
 
 ## Commands
 
@@ -35,7 +35,7 @@ No env file and no local services. The host reads `DSH_PROFILE_DIR` (or `DSH_PRO
 
 | Check | Command | Notes |
 |---|---|---|
-| test | `npm test` | 100 tests, ~80 s (3 files run sequentially) |
+| test | `npm test` | 1067 tests, ~90 s (6 files run sequentially; DSH tool peers resolved by `test/shims/register.mjs`) |
 | coverage | `npm run coverage` | must stay at 100% lines/branches/functions for `index.js` and `client.js` |
 
 Single test: `node --test --test-name-pattern="<name>" test/coverage.test.mjs`
@@ -52,7 +52,7 @@ No build, lint or typecheck step: the package ships its source files as-is (`pac
 ├── market-index.json   # DSH Plugin Market index
 ├── locale/             # en.json, pt.json (UI strings)
 ├── docs/               # TECHNICAL.md (internals, PT), DETAIL.md (market detail page)
-├── test/               # host.test.mjs, coverage.test.mjs, client.test.mjs
+├── test/               # host.test.mjs, coverage.test.mjs, client.test.mjs, system-test.*.mjs, shims/ (DSH tool peers via --import)
 ├── README.md / README.pt.md, CHANGELOG.md, PUBLISHING.md
 └── package.json        # dsh.bundle.patch + dsh.client manifest, exports, scripts
 ```

@@ -8,6 +8,8 @@
  * reconciliation and an auto-plan that reaches the model through ctx.systemPrompt.
  * Transforms a brief user prompt into a highly detailed, technically precise prompt
  * via the configured LLM, grounded in the actual session and workspace context.
+ * v1.8.0: Task Plan tracking in any preset — a todo_write shim for presets that mount
+ * no dsh-tool-todo, and the plan delivered through agent.inject when the persona is complete.
  *
  * Config options (set in cordis.patch.yml under the plugin row's config):
  *   detailLevel: 'quick' | 'deep'  (default: 'deep')
@@ -18,6 +20,7 @@
  *   maxContextMessages: number     (default: 10)
  */
 
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -102,6 +105,146 @@ function taskManagementSection(tasks) {
 
 ## Task Management
 ${taskManagementBody(tasks)}`
+}
+
+// --- v1.8.0: Task Plan tracking in any preset -------------------------------------
+// A `minimal`-style preset mounts no dsh-tool-todo (the model has no todo_write
+// tool), and a persona with `complete: true` drops every prompt context (the
+// auto plan never reaches the model). The plugin then ships its own todo_write
+// — same name, schema and `todo/write` event as DSH's — for agents whose preset
+// lacks the tool, and delivers the plan through agent.inject instead of the
+// dynamic prompt context.
+
+/** Model-facing name of DSH's todo list tool (dsh-tool-todo). */
+const TODO_WRITE_TOOL = 'todo_write'
+const TODO_STATUSES = ['pending', 'in_progress', 'completed']
+/** `MessageSource.kind` of the plan instructions the plugin injects by itself. */
+const PLAN_CONTEXT_KIND = 'enhance-prompt:task-plan'
+const TODO_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    content: { type: 'string', required: true, description: "What the task is — a short imperative line." },
+    status: {
+      type: 'string',
+      required: true,
+      enum: [...TODO_STATUSES],
+      description: 'pending (not started) | in_progress (now) | completed (done).',
+    },
+  },
+}
+
+/**
+ * Resolve the DSH tool APIs the shim needs from the running installation
+ * (optional peer `@deepseek-ai/dsh-tools`). `null` where the package is absent
+ * (older hosts, bare test runs): the shim and the plan injection then stay off.
+ * @param importer - dynamic import function (injectable for tests).
+ * @returns `defineTool`, the two tool error classes and `AgentToolRegistry`, or null.
+ */
+export async function loadDshTools(importer = (specifier) => import(specifier)) {
+  try {
+    const [tools, pipeline] = await Promise.all([importer('@deepseek-ai/dsh-tools'), importer('@deepseek-ai/dsh-tools/pipeline')])
+    if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') return null
+    return {
+      defineTool: tools.defineTool,
+      ToolArgsError: tools.ToolArgsError,
+      ToolContextUnavailableError: tools.ToolContextUnavailableError,
+      AgentToolRegistry: pipeline.AgentToolRegistry,
+    }
+  } catch {
+    return null
+  }
+}
+const dshTools = await loadDshTools()
+
+/**
+ * Build the canonical list the model wrote: trimmed non-empty unique content.
+ * Mirrors dsh-tool-todo's value constraints; the registry already enforced the
+ * status enum and the item shape (`additionalProperties: false`).
+ * @param raw - the schema-checked list the model supplied.
+ * @param ToolArgsError - the registry's argument error class.
+ * @returns the canonical `{ content, status }` items.
+ */
+function toTodoItems(raw, ToolArgsError) {
+  const todos = []
+  const seen = new Set()
+  for (const [index, item] of raw.entries()) {
+    const content = item.content.trim()
+    if (content.length === 0) {
+      throw new ToolArgsError([`todos[${index}].content must be a non-empty string`])
+    }
+    if (seen.has(content)) {
+      throw new ToolArgsError([`todos[${index}].content duplicates ${JSON.stringify(content)}`])
+    }
+    seen.add(content)
+    todos.push({ content, status: item.status })
+  }
+  return todos
+}
+
+/**
+ * The plugin's own todo_write: same name, schema, `todo/write` event and model
+ * result as dsh-tool-todo, so the Task Plan panel folds it like the original.
+ * @param api - `defineTool`, `ToolArgsError` and `ToolContextUnavailableError` from `@deepseek-ai/dsh-tools`.
+ * @returns the registry-ready definition.
+ */
+function defineTodoWriteShim(api) {
+  const { ToolArgsError, ToolContextUnavailableError } = api
+  return api.defineTool({
+    name: TODO_WRITE_TOOL,
+    host: 'independent',
+    description:
+      'Record and update a task list to plan multi-step work and show progress; skip it for trivial '
+      + 'single-step tasks. Add one todo per concrete step before you start. '
+      + 'While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. '
+      + 'Mark each todo `completed` as soon as it is done.',
+    parameters: {
+      todos: {
+        type: 'array',
+        required: true,
+        description: 'The COMPLETE task list, replacing any previous list.',
+        items: TODO_ITEM_SCHEMA,
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          todos: { type: 'array', required: true, items: TODO_ITEM_SCHEMA },
+          counts: {
+            type: 'object',
+            additionalProperties: false,
+            required: true,
+            properties: {
+              pending: { type: 'integer', required: true },
+              inProgress: { type: 'integer', required: true },
+              completed: { type: 'integer', required: true },
+            },
+          },
+        },
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: `Updated todo list: ${value.counts.pending} pending, ${value.counts.inProgress} in progress, ${value.counts.completed} completed.`,
+      }],
+    },
+    execute(args, exec) {
+      const todos = toTodoItems(args.todos, ToolArgsError)
+      if (!exec.agent) {
+        // The list is per-agent-session state: a caller without an owning
+        // session has nowhere to write it. Reject rather than silently no-op.
+        throw new ToolContextUnavailableError('todo_write requires an owning agent session')
+      }
+      exec.agent.session.append('todo/write', { todos })
+      const count = (status) => todos.filter((t) => t.status === status).length
+      return Promise.resolve({
+        todos: todos.map((t) => ({ content: t.content, status: t.status })),
+        counts: { pending: count('pending'), inProgress: count('in_progress'), completed: count('completed') },
+      })
+    },
+    presentCall: (args) => ({ card: 'generic', title: 'Update todo list', kind: 'other', rawInput: args.todos }),
+  })
 }
 
 export const inject = ['commands', 'llm', 'webServer', 'agents', 'workingDirectory']
@@ -434,12 +577,177 @@ export function apply(ctx, config) {
   //  - `agent/error`               -> auto-inject a Debug task
   //  - `subagent/start`            -> link the child's tasks under the parent's active task
   //  - `user/message` (direct)     -> auto plan when the toggle is ON
+  //  - `turn/start`                -> re-evaluate the todo_write shim (v1.8.0)
+  //  - `system/message`            -> persona complete? deliver the plan by inbox (v1.8.0)
   // NOTE: `tool/call` is NOT used to mirror todo_write: it is logged BEFORE the
   // tool validates its input, so a rejected list would show up as if committed.
   let disposeEventListener = () => {}
   let disposeErrorListener = () => {}
   let disposeSubagentListener = () => {}
   let disposeContext = () => {}
+  let disposeTodoShim = () => {} // v1.8.0: the todo_write registry included in ctx.tools
+  let disposeAgentCreated = () => {} // v1.8.0: the agent/created listener that shows the shim per agent
+
+  // --- v1.8.0: todo_write for presets that mount no dsh-tool-todo -------------------
+  // The shim lives in an `AgentToolRegistry` included once in `ctx.tools`: agents
+  // inherit it (so their tool restrictions still apply) but see it only after
+  // `set(agent, ['todo_write'])`. A tool the agent's own preset layer offers
+  // shadows an inherited one, so the shim never collides with dsh-tool-todo:
+  // it is shown only where `ctx.tools.get('todo_write', agent)` answers nothing.
+  let toolsSvc = null
+  try { toolsSvc = ctx.tools || null } catch { toolsSvc = null }
+  let shimRegistry = null // the AgentToolRegistry once it is included
+  let todoShim = null     // the plugin's todo_write definition
+  const shimShownFor = new WeakSet() // agents currently showing the shim
+  const warnShim = (err) => console.warn('[enhance-prompt] todo_write shim sync failed:', err?.message)
+  if (dshTools && typeof toolsSvc?.include === 'function' && typeof toolsSvc?.get === 'function') {
+    try {
+      shimRegistry = new dshTools.AgentToolRegistry()
+      todoShim = defineTodoWriteShim(dshTools)
+      shimRegistry.register(todoShim)
+      disposeTodoShim = toolsSvc.include(shimRegistry)
+    } catch (err) {
+      console.warn('[enhance-prompt] todo_write shim registration failed:', err?.message)
+      todoShim = null
+      shimRegistry = null
+    }
+  }
+
+  /**
+   * Show the shim to one agent unless its own preset already offers todo_write
+   * (which shadows inherited tools). Re-run on `agent/created` and at every
+   * `turn/start`, i.e. before the loop captures the turn's tools.
+   * @param agent - the agent to evaluate.
+   */
+  function syncTodoShim(agent) {
+    // Registration guarantees shimRegistry/todoShim; every call site checks shimRegistry.
+    if (!agent) return
+    let current
+    try {
+      current = toolsSvc.get(TODO_WRITE_TOOL, agent)
+    } catch {
+      return // registry unavailable for this agent right now: keep the previous decision
+    }
+    if (current === todoShim) {
+      shimShownFor.add(agent)
+      return
+    }
+    if (current) {
+      // The preset provides its own tool: stay out of its way.
+      if (shimShownFor.has(agent)) {
+        shimRegistry.set(agent, [])
+        shimShownFor.delete(agent)
+      }
+      return
+    }
+    shimRegistry.set(agent, [TODO_WRITE_TOOL])
+    shimShownFor.add(agent)
+  }
+
+  if (shimRegistry) {
+    // Agents that already exist when the plugin loads, then every new agent.
+    try {
+      for (const agent of agents.list()) syncTodoShim(agent)
+    } catch (err) {
+      warnShim(err)
+    }
+    try {
+      const off = ctx.on('agent/created', (payload) => {
+        // Serial and awaited by the host: a throw here would fail agent creation.
+        try {
+          syncTodoShim(payload?.agent)
+        } catch (err) {
+          warnShim(err)
+        }
+      })
+      if (typeof off === 'function') disposeAgentCreated = off
+    } catch (err) {
+      console.warn('[enhance-prompt] agent/created listener failed:', err?.message)
+    }
+  }
+
+  // --- v1.8.0: the plan under a `complete` persona ------------------------------------
+  // A system/message with `source.complete === true` makes the persona the model's
+  // whole prompt: every dynamic context is dropped, including the Task Management
+  // section. The plan then travels as an injected user message (form `notice`),
+  // once per plan revision, until the model's todo_write acknowledges it.
+  const completePrompts = new Set()   // sessions whose latest system/message is complete
+  const promptModeChecked = new Set() // sessions whose mode is known (event or log read)
+  const injectedPlans = new Map()     // sessionId -> signature of the plan last injected
+
+  /**
+   * Remember the mode a session's latest system/message states.
+   * @param sid - session id.
+   * @param data - the `system/message` event data.
+   */
+  function notePromptMode(sid, data) {
+    promptModeChecked.add(sid)
+    if (data?.message?.source?.complete === true) {
+      completePrompts.add(sid)
+      deliverPlanByInject(sid)
+    } else {
+      completePrompts.delete(sid)
+    }
+  }
+
+  /**
+   * Whether the session's persona is complete. After a host restart no new
+   * system/message arrives: the mode is then read once from the durable log.
+   * @param sid - session id.
+   * @returns true when the latest system/message carries `complete: true`.
+   */
+  function promptIsComplete(sid) {
+    if (promptModeChecked.has(sid)) return completePrompts.has(sid)
+    promptModeChecked.add(sid)
+    let complete = false
+    try {
+      const session = agents.get(sid)?.session
+      if (typeof session?.snapshotEvents === 'function') {
+        const events = session.snapshotEvents()
+        for (let i = events.length - 1; i >= 0; i--) {
+          if (events[i]?.type === 'system/message') {
+            complete = events[i].data?.message?.source?.complete === true
+            break
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[enhance-prompt] system prompt mode read failed:', err?.message)
+    }
+    if (complete) completePrompts.add(sid)
+    return complete
+  }
+
+  /**
+   * Hand the plan's not-yet-acknowledged tasks to the model through the agent's
+   * inbox (it lands before the next step). No-op unless the persona is complete,
+   * the Task Plan toggle is ON and the plan changed since the last delivery.
+   * @param sid - session id.
+   */
+  function deliverPlanByInject(sid) {
+    if (!promptIsComplete(sid)) return
+    const dueTasks = todoState.get(sid)?.dueTasks || []
+    if (dueTasks.length === 0 || taskPlanPrefs.get(sid) !== true) return
+    const signature = dueTasks.map((t) => t.content).join('\n')
+    if (injectedPlans.get(sid) === signature) return
+    const agent = agents.get(sid)
+    if (typeof agent?.inject !== 'function') return
+    try {
+      agent.inject({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: '## Task Management\n' + taskManagementBody(dueTasks) }],
+        source: {
+          kind: PLAN_CONTEXT_KIND,
+          form: 'notice',
+          summary: `Task plan: ${dueTasks.length} task${dueTasks.length === 1 ? '' : 's'} to track with todo_write`,
+        },
+      })
+      injectedPlans.set(sid, signature)
+    } catch (err) {
+      console.warn('[enhance-prompt] plan injection failed:', err?.message)
+    }
+  }
 
   function foldTodosInto(sid, rawTodos) {
     if (!sid || !Array.isArray(rawTodos)) return
@@ -628,6 +936,10 @@ export function apply(ctx, config) {
     })
     pruneTodoState()
     saveStateNow()
+    // v1.8.0: under a complete persona the context never reaches the model —
+    // deliver the new tasks by inbox instead (a manual enhance embeds them in
+    // the prompt it answers with).
+    if (opts?.instructed !== true) deliverPlanByInject(sid)
     return rev
   }
 
@@ -844,6 +1156,20 @@ export function apply(ctx, config) {
         if (!event) return
         const sid = session?.id
         if (!sid) return
+
+        // v1.8.0) the turn's first step captures its tools right after this
+        // event: re-evaluate the todo_write shim (a preset switch on a blank session)
+        if (event.type === 'turn/start') {
+          if (shimRegistry) syncTodoShim(agents.get(sid))
+          return
+        }
+
+        // v1.8.0) a complete persona drops every prompt context: track the mode
+        // and hand a pending plan to the model by inbox
+        if (event.type === 'system/message') {
+          notePromptMode(sid, event.data)
+          return
+        }
 
         // 0) direct user message -> auto Task Plan when the toggle is ON for this session
         if (event.type === 'user/message') {
@@ -1457,6 +1783,11 @@ export function apply(ctx, config) {
     disposeErrorListener()
     disposeSubagentListener()
     disposeContext()
+    disposeTodoShim()
+    disposeAgentCreated()
+    completePrompts.clear()
+    promptModeChecked.clear()
+    injectedPlans.clear()
     if (saveTimer) clearTimeout(saveTimer)
     writeStateNow() // final flush before unload
     todoState.clear()
