@@ -15,8 +15,11 @@ const { apply } = await import('../index.js')
 const PLAN = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Create the schema","weight":3,"estimate":10,"dependsOn":[]},{"id":"T2","content":"Write the routes","weight":2,"estimate":20,"dependsOn":["T1"]}]}</task_list>'
 const LONG = 'please build the whole api with authentication, validation and tests included'
 
-/** Build a fake ctx; returns helpers to drive events and HTTP calls. */
-function harness({ planText, sessions = {}, config = {}, stream, prepareCall, profile } = {}) {
+/**
+ * Build a fake ctx; returns helpers to drive events and HTTP calls.
+ * `tools: false` models a host without `ctx.tools` (the todo_write shim stays off).
+ */
+function harness({ planText, sessions = {}, config = {}, stream, prepareCall, profile, tools = true } = {}) {
   // Every harness gets its own profile dir (no state leaks between tests) unless one is passed.
   const profileDir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'ep-profile-'))
   process.env.DSH_PROFILE_DIR = profileDir
@@ -25,15 +28,26 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
   const interrupted = []
   const llmCalls = []
   const prepared = []
+  // v1.8.0: tool registry, agent inbox and session appends seen by the plugin.
+  const includedRegistries = [] // registries the plugin includes in ctx.tools
+  const presetTools = new Map() // agent -> Map(tool name -> definition) its preset registers on the agent's own scope
+  const injected = [] // [sessionId, message] delivered through agent.inject
+  const appends = new Map() // sessionId -> events appended on the agent's session
   let contextProvider = null
   let commandHandler = null
   const agentsById = new Map()
   const addAgent = (id, extra = {}) => {
     const agent = {
       id,
-      session: { id, header: { cwd: '/proj' }, ...(sessions[id] || {}) },
+      session: {
+         id,
+         header: { cwd: '/proj' },
+         append: (type, data) => { (appends.get(id) || appends.set(id, []).get(id)).push({ type, data }) },
+         ...(sessions[id] || {}),
+       },
       model: { current: () => ({ provider: 'p', model: 'm' }) },
       cancel: (cause) => cancelled.push([id, cause]),
+      inject: (message) => injected.push([id, message]),
       ...extra,
     }
     agentsById.set(id, agent)
@@ -58,11 +72,30 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     workingDirectory: { get: () => '/proj' },
     subagents: { interrupt: (id, auth) => interrupted.push([id, auth]), namesOf: (a) => ({ self: 'name-' + a.id }) },
     systemPrompt: { context: (c) => { contextProvider = c; return () => {} } },
-    on(name, fn) { (listeners[name] ||= []).push(fn); return () => {} },
+    ...(tools ? {
+      tools: {
+        include: (registry) => {
+          includedRegistries.push(registry)
+          return () => { const i = includedRegistries.indexOf(registry); if (i >= 0) includedRegistries.splice(i, 1) }
+        },
+        // Like DSH: a preset's own registration for the agent shadows an inherited one.
+        get: (name, scope) => {
+          const own = presetTools.get(scope)?.get(name)
+          if (own) return own
+          for (const registry of includedRegistries) { const definition = registry.get(name, scope); if (definition) return definition }
+          return undefined
+        },
+      },
+    } : {}),
+    on(name, fn) {
+      (listeners[name] ||= []).push(fn)
+      return () => { const i = listeners[name].indexOf(fn); if (i >= 0) listeners[name].splice(i, 1) }
+    },
   }
   const dispose = apply(ctx, config)
   const emit = (name, ...args) => { for (const fn of listeners[name] || []) fn(...args) }
   const sessionEvent = (sid, type, data) => emit('session/event', { id: sid }, { type, data })
+  const listenerCount = (name) => (listeners[name] || []).length
 
   async function http(method, url, body, { peer = { principal: { kind: 'owner' } }, advance = true, onRes } = {}) {
     if (method === 'POST' && advance) fakeNow += 4000
@@ -87,7 +120,12 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     return { status: res.status, headers: res.headers, json: res.body ? JSON.parse(res.body) : null }
   }
   const get = (sid, extra = '') => http('GET', `/plugin/enhance-prompt?session=${sid}${extra}`)
-  return { profileDir, ctx, dispose, emit, sessionEvent, http, get, addAgent, cancelled, interrupted, llmCalls, prepared, getContext: () => contextProvider, runCommand: (input, signal) => commandHandler({ agent: agentsById.get('s1'), rawInput: input }, signal) }
+  return {
+    profileDir, ctx, dispose, emit, sessionEvent, http, get, addAgent, cancelled, interrupted, llmCalls, prepared,
+    includedRegistries, presetTools, injected, appends, listenerCount,
+    getContext: () => contextProvider,
+    runCommand: (input, signal) => commandHandler({ agent: agentsById.get('s1'), rawInput: input }, signal),
+  }
 }
 
 const todoWrite = (h, sid, todos) => h.sessionEvent(sid, 'todo/write', { todos })
@@ -779,4 +817,216 @@ test('[S-12] input cap boundary: exactly 10000 chars intact, 10001 truncated wit
   const over = 'y'.repeat(10001)
   await h.http('POST', '/plugin/enhance-prompt', { text: over, sessionId: 's1' })
   assert.match(h.llmCalls.at(-1).messages[0].content[0].text, /truncated — prompt exceeded/)
+})
+
+// ---------------------------------------------------------------------------
+// v1.8.0: Task Plan tracking in any preset
+// A `minimal`-style preset mounts no dsh-tool-todo, and a `complete: true`
+// persona drops every prompt context: the plugin then ships a todo_write shim
+// and delivers the plan through agent.inject instead.
+// ---------------------------------------------------------------------------
+
+const PLAN_B = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Write the tests","weight":1,"estimate":10,"dependsOn":[]}]}</task_list>'
+const shimOf = (h) => h.includedRegistries[0]
+const sysMsg = (h, sid, complete) => h.sessionEvent(sid, 'system/message', {
+  message: { role: 'system', content: [{ type: 'text', text: 'P' }], source: { kind: 'system-prompt', ...(complete ? { complete: true } : {}) } },
+})
+const textOf = (message) => message.content.map((b) => b.text).join('')
+
+test('[v1.8.0] the todo_write shim is included once and shown only to agents whose preset lacks the tool', () => {
+  const h = harness()
+  assert.equal(h.includedRegistries.length, 1)
+  const def = shimOf(h).get('todo_write')
+  assert.equal(def.name, 'todo_write')
+  assert.equal(def.host, 'independent')
+  assert.deepEqual(Object.keys(def.parameters), ['todos'])
+  assert.match(def.description, /todo/)
+  const agent = h.addAgent('s1')
+  assert.equal(h.ctx.tools.get('todo_write', agent), undefined) // hidden until the plugin adds it for the agent
+  h.emit('agent/created', { agent, source: 'startup' })
+  assert.equal(h.ctx.tools.get('todo_write', agent), def)
+  // A standard session: its preset registers todo_write on the agent's own scope, which shadows ours.
+  const native = { name: 'todo_write', description: 'the preset tool' }
+  const standard = h.addAgent('s2')
+  h.presetTools.set(standard, new Map([['todo_write', native]]))
+  h.emit('agent/created', { agent: standard, source: 'resume' })
+  assert.equal(h.ctx.tools.get('todo_write', standard), native)
+  assert.equal(shimOf(h).get('todo_write', standard), undefined, 'the shim stays out of a standard session')
+  // Nothing was told to the model by the shim itself.
+  assert.equal(h.injected.length, 0)
+})
+
+test('[v1.8.0] a preset switch on a blank session re-evaluates the shim at turn/start, in both directions', () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent, source: 'startup' })
+  assert.equal(shimOf(h).get('todo_write', agent), shimOf(h).get('todo_write'))
+  const native = { name: 'todo_write', description: 'the preset tool' }
+  h.presetTools.set(agent, new Map([['todo_write', native]]))
+  h.sessionEvent('s1', 'turn/start', { turn: 1 })
+  assert.equal(shimOf(h).get('todo_write', agent), undefined, 'hidden: the preset provides the tool now')
+  h.presetTools.delete(agent)
+  h.sessionEvent('s1', 'turn/start', { turn: 2 })
+  assert.equal(shimOf(h).get('todo_write', agent), shimOf(h).get('todo_write'), 'back once the preset stops providing it')
+  // An unknown session (no live agent) is ignored.
+  h.sessionEvent('s404', 'turn/start', { turn: 1 })
+})
+
+test('[v1.8.0] the shim executes like dsh-tool-todo: todo/write lands on the session and the panel folds it', async () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent, source: 'startup' })
+  const def = h.ctx.tools.get('todo_write', agent)
+  const todos = [T(' Create the schema ', 'in_progress'), T('Write the routes'), T('Ship', 'completed')]
+  const result = await def.execute({ todos }, { agent })
+  assert.deepEqual(h.appends.get('s1'), [{ type: 'todo/write', data: { todos: [T('Create the schema', 'in_progress'), T('Write the routes'), T('Ship', 'completed')] } }])
+  assert.deepEqual(result, {
+    todos: [T('Create the schema', 'in_progress'), T('Write the routes'), T('Ship', 'completed')],
+    counts: { pending: 1, inProgress: 1, completed: 1 },
+  })
+  assert.deepEqual(def.output.render({ todos }, result), [{ type: 'text', text: 'Updated todo list: 1 pending, 1 in progress, 1 completed.' }])
+  assert.deepEqual(def.presentCall({ todos: [T('a')] }), { card: 'generic', title: 'Update todo list', kind: 'other', rawInput: [T('a')] })
+  // The plugin's own listener consumes the committed snapshot: a minimal session is tracked.
+  todoWrite(h, 's1', result.todos)
+  assert.deepEqual((await h.get('s1')).json.rows.map((r) => [r.content, r.status]), [
+    ['Create the schema', 'in_progress'], ['Write the routes', 'pending'], ['Ship', 'completed'],
+  ])
+})
+
+test('[v1.8.0] the shim rejects an invalid list before writing anything; no owning agent is a context error', async () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent, source: 'startup' })
+  const def = h.ctx.tools.get('todo_write', agent)
+  await assert.rejects(def.execute({ todos: [T('   ')] }, { agent }), (err) => err.name === 'ToolArgsError' && /todos\[0\]\.content/.test(err.message))
+  await assert.rejects(def.execute({ todos: [T('a'), T(' a ')] }, { agent }), (err) => err.name === 'ToolArgsError' && /todos\[1\]\.content duplicates/.test(err.message))
+  await assert.rejects(def.execute({ todos: [{ content: 'a', status: 'done' }] }, { agent }), (err) => err.name === 'ToolArgsError' && /todos\[0\]\.status/.test(err.message))
+  await assert.rejects(def.execute({ todos: [T('a')] }, {}), (err) => err.name === 'ToolContextUnavailableError')
+  assert.equal(h.appends.get('s1'), undefined)
+  // Presentation validates softly: obsolete logged arguments fall back to the generic card.
+  assert.equal(def.presentCall({ todos: 'x' }), undefined)
+})
+
+test('[v1.8.0] complete persona (prompt context suppressed): the auto plan reaches the model through agent.inject', async () => {
+  const texts = [PLAN, PLAN_B]
+  let n = 0
+  const h = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    stream: () => (async function* () { yield { type: 'text-delta', text: texts[n++] }; yield { type: 'finish' } })(),
+  })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  sysMsg(h, 's1', true)
+  userMsg(h, 's1', LONG)
+  await sleep(60)
+  assert.equal(h.llmCalls.length, 1)
+  assert.equal(h.injected.length, 1)
+  const [sid, message] = h.injected[0]
+  assert.equal(sid, 's1')
+  assert.equal(message.role, 'user')
+  assert.match(message.id, /^[0-9a-f-]{36}$/)
+  assert.equal(message.source.kind, 'enhance-prompt:task-plan')
+  assert.equal(message.source.form, 'notice')
+  assert.match(message.source.summary, /2 tasks/)
+  assert.match(textOf(message), /^## Task Management\n/)
+  assert.match(textOf(message), /Create the schema/)
+  assert.match(textOf(message), /Write the routes/)
+  // Once per plan revision: a repeated system/message delivers nothing again.
+  sysMsg(h, 's1', true)
+  assert.equal(h.injected.length, 1)
+  // The injected message is not a direct user message: it never starts another plan.
+  h.sessionEvent('s1', 'user/message', { content: message.content, source: message.source })
+  await sleep(30)
+  assert.equal(h.llmCalls.length, 1)
+  // The model tracks the plan, finishes it, and the next plan is delivered again.
+  todoWrite(h, 's1', [T('Create the schema', 'in_progress'), T('Write the routes')])
+  todoWrite(h, 's1', [T('Create the schema', 'completed'), T('Write the routes', 'completed')])
+  fakeNow += 6000
+  userMsg(h, 's1', LONG + ' and the tests')
+  await sleep(60)
+  assert.equal(h.llmCalls.length, 2)
+  assert.equal(h.injected.length, 2)
+  assert.match(textOf(h.injected[1][1]), /Write the tests/)
+})
+
+test('[v1.8.0] standard persona keeps using the prompt context: nothing is injected', async () => {
+  const h = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 } })
+  const agent = h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  sysMsg(h, 's1', false)
+  userMsg(h, 's1', LONG)
+  await sleep(60)
+  assert.equal(h.injected.length, 0)
+  assert.match(h.getContext().text({ agent }), /^## Task Management\n/)
+  // Leaving complete mode (a new system/message without the flag) stops the injections.
+  sysMsg(h, 's1', true)
+  assert.equal(h.injected.length, 1)
+  sysMsg(h, 's1', false)
+  fakeNow += 6000
+  todoWrite(h, 's1', [])
+  userMsg(h, 's1', LONG + ' again')
+  await sleep(60)
+  assert.equal(h.injected.length, 1)
+})
+
+test('[v1.8.0] after a host restart the complete mode is read once from the session log', async () => {
+  const log = [{ type: 'system/message', data: { message: { source: { kind: 'system-prompt', complete: true } } } }, { type: 'todo/write', data: { todos: [] } }]
+  const h = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    sessions: { s1: { snapshotEvents: () => log } },
+  })
+  const agent = h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  userMsg(h, 's1', LONG)
+  await sleep(60)
+  assert.equal(h.injected.length, 1)
+  assert.equal(h.injected[0][0], 's1')
+  // A standard session's log (no complete flag) injects nothing.
+  const g = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    sessions: { s2: { snapshotEvents: () => [{ type: 'system/message', data: { message: { source: { kind: 'system-prompt' } } } }] } },
+  })
+  g.addAgent('s2')
+  await g.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's2', taskPlan: true })
+  fakeNow += 6000
+  userMsg(g, 's2', LONG)
+  await sleep(60)
+  assert.equal(g.injected.length, 0)
+})
+
+test('[v1.8.0] plan stored before step 1 logs its system/message: the injection follows the message', async () => {
+  const h = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 } })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  userMsg(h, 's1', LONG)
+  await sleep(60)
+  assert.equal(h.injected.length, 0) // mode unknown yet: the log read found no system/message
+  sysMsg(h, 's1', true)
+  assert.equal(h.injected.length, 1)
+})
+
+test('[v1.8.0] agents that already exist when the plugin loads get the shim at once', () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  h.dispose()
+  // A second apply on the same ctx sees the live agent through agents.list().
+  const dispose2 = apply(h.ctx, {})
+  try {
+    assert.equal(h.ctx.tools.get('todo_write', agent), shimOf(h).get('todo_write'))
+    assert.equal(h.includedRegistries.length, 1)
+    assert.equal(h.listenerCount('agent/created'), 1)
+  } finally {
+    dispose2()
+  }
+  assert.equal(h.includedRegistries.length, 0, 'dispose removes the included registry')
+  assert.equal(h.listenerCount('agent/created'), 0, 'dispose removes the agent/created listener')
+})
+
+test('[v1.8.0] without ctx.tools (older host) the plugin loads and tracks committed todo/write as before', async () => {
+  const h = harness({ tools: false })
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent, source: 'startup' })
+  h.sessionEvent('s1', 'turn/start', { turn: 1 })
+  todoWrite(h, 's1', [T('x', 'in_progress')])
+  assert.deepEqual((await h.get('s1')).json.rows.map((r) => [r.content, r.status]), [['x', 'in_progress']])
 })

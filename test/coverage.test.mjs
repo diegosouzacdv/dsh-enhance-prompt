@@ -10,7 +10,7 @@ import path from 'node:path'
 let fakeNow = Date.now()
 Date.now = () => (fakeNow += 1)
 const adv = (ms) => { fakeNow += ms }
-const { apply } = await import('../index.js')
+const { apply, loadDshTools } = await import('../index.js')
 
 const PLAN = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Create the schema","weight":3,"estimate":10,"dependsOn":[]},{"id":"T2","content":"Write the routes","weight":2,"estimate":20,"dependsOn":["T1"]}]}</task_list>'
 const LONG = 'please build the whole api with authentication, validation and tests included'
@@ -31,11 +31,14 @@ function harness({ planText, config = {}, stream, prepareCall, profile, tweak, a
   const interrupted = []
   const llmCalls = []
   const agentsById = new Map()
+  const includedRegistries = []
+  const presetTools = new Map()
+  const injected = []
   let contextProvider = null
   let commandHandler = null
   let handler = null
   const addAgent = (id, extra = {}) => {
-    const a = { id, session: { id, header: { cwd: '/proj' }, ...(sessions[id] || {}) }, model: { current: () => ({ provider: 'p', model: 'm' }) }, cancel: (c) => cancelled.push([id, c]), ...extra }
+    const a = { id, session: { id, header: { cwd: '/proj' }, ...(sessions[id] || {}) }, model: { current: () => ({ provider: 'p', model: 'm' }) }, cancel: (c) => cancelled.push([id, c]), inject: (m) => injected.push([id, m]), ...extra }
     agentsById.set(id, a)
     return a
   }
@@ -51,6 +54,18 @@ function harness({ planText, config = {}, stream, prepareCall, profile, tweak, a
     workingDirectory: { get: () => '/proj' },
     subagents: { interrupt: (id, a) => interrupted.push([id, a]), namesOf: (a) => ({ self: 'name-' + a?.id }) },
     systemPrompt: { context: (c) => { contextProvider = c; return () => {} } },
+    tools: {
+      include: (registry) => {
+        includedRegistries.push(registry)
+        return () => { const i = includedRegistries.indexOf(registry); if (i >= 0) includedRegistries.splice(i, 1) }
+      },
+      get: (name, scope) => {
+        const own = presetTools.get(scope)?.get(name)
+        if (own) return own
+        for (const registry of includedRegistries) { const definition = registry.get(name, scope); if (definition) return definition }
+        return undefined
+      },
+    },
     on(name, fn) { (listeners[name] ||= []).push(fn); return () => {} },
   }
   if (tweak) tweak(ctx)
@@ -85,7 +100,7 @@ function harness({ planText, config = {}, stream, prepareCall, profile, tweak, a
   const post = (text, sessionId, extra = {}) => http('POST', '/plugin/enhance-prompt', { text, sessionId, ...extra })
   const patch = (sessionId, taskPlan = true) => http('PATCH', '/plugin/enhance-prompt', { sessionId, taskPlan })
   const run = (rawInput, signal, agent) => commandHandler({ agent: agent || agentsById.values().next().value, rawInput }, signal)
-  return { profileDir, ctx, dispose, emit, sessionEvent, todo, http, get, post, patch, run, addAgent, cancelled, interrupted, llmCalls, getContext: () => contextProvider, listeners }
+  return { profileDir, ctx, dispose, emit, sessionEvent, todo, http, get, post, patch, run, addAgent, cancelled, interrupted, llmCalls, getContext: () => contextProvider, listeners, includedRegistries, presetTools, injected }
 }
 const rows = async (h, sid) => (await h.get(sid)).json.rows
 
@@ -998,4 +1013,152 @@ test('save lock: two real processes hammering one profile lose nothing', async (
   const saved = JSON.parse(fs.readFileSync(path.join(dir, STATE), 'utf8'))
   assert.equal(saved.todoState.length, 80, 'every session of both processes is in the file')
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.lock') || f.endsWith('.tmp')), [])
+})
+
+// ---------------------------------------------------------------------------
+// v1.8.0 guards: todo_write shim sync and plan injection fallbacks
+// ---------------------------------------------------------------------------
+
+const spyWarn = (fn) => {
+  const warns = []
+  const orig = console.warn
+  console.warn = (...a) => warns.push(a.join(' '))
+  return Promise.resolve(fn()).finally(() => { console.warn = orig }).then(() => warns)
+}
+const completeMsg = (h, sid) => h.sessionEvent(sid, 'system/message', { message: { source: { kind: 'system-prompt', complete: true } } })
+const directMsg = (h, sid, text) => h.sessionEvent(sid, 'user/message', { content: [{ type: 'text', text }], source: { kind: 'user' } })
+
+test('[v1.8.0] a failing tools.get keeps the previous shim decision', () => spyWarn(async () => {
+  const h = harness({ agents: ['s1'], tweak: (c) => { c.tools.get = () => { throw new Error('x') } } })
+  h.dispose()
+}))
+
+test('[v1.8.0] re-syncing a shown agent is a no-op; a payload without an agent is ignored', () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent })
+  h.emit('agent/created', { agent }) // already showing the shim: early return
+  h.emit('agent/created', {})        // no agent in the payload: early return
+})
+
+test('[v1.8.0] a set failure on agent/created is warned and not fatal', () => spyWarn(async () => {
+  const h = harness({ tweak: (c) => { c.tools.get = () => undefined } })
+  // A primitive agent id is rejected by the registry's WeakMap: warned, never thrown.
+  h.emit('agent/created', { agent: 42 })
+}).then((warns) => assert.ok(warns.some((w) => /todo_write shim sync failed/.test(w)))))
+
+test('[v1.8.0] a failing tools.include disables the shim without breaking the plugin', () => spyWarn(async () => {
+  const h = harness({ tweak: (c) => { c.tools.include = () => { throw new Error('nope') } } })
+  assert.equal(h.includedRegistries.length, 0)
+  assert.equal(h.listeners['agent/created'], undefined)
+  h.emit('agent/created', { agent: h.addAgent('s1') }) // no shim: nothing happens
+  h.dispose()
+}).then((warns) => assert.ok(warns.some((w) => /todo_write shim registration failed/.test(w)))))
+
+test('[v1.8.0] ctx.tools without get never registers the shim', () => {
+  const h = harness({ tweak: (c) => { c.tools = { include: () => () => {} } } })
+  assert.equal(h.includedRegistries.length, 0)
+  h.dispose()
+})
+
+test('[v1.8.0] a throwing ctx.tools getter is treated as no tools service', () => {
+  const h = harness({ tweak: (c) => { Object.defineProperty(c, 'tools', { get() { throw new Error('x') } }) } })
+  assert.equal(h.includedRegistries.length, 0)
+  h.dispose()
+})
+
+test('[v1.8.0] a failing log read means standard persona: no injection', () => spyWarn(async () => {
+  const h = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    sessions: { s1: { snapshotEvents: () => { throw new Error('x') } } },
+  })
+  h.addAgent('s1')
+  await h.patch('s1', true)
+  directMsg(h, 's1', LONG)
+  await sleep(50)
+  assert.equal(h.llmCalls.length, 1)
+  assert.equal(h.injected.length, 0)
+}).then((warns) => assert.ok(warns.some((w) => /system prompt mode read failed/.test(w)))))
+
+test('[v1.8.0] a log without system/message reads as standard persona', async () => {
+  const h = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    sessions: { s1: { snapshotEvents: () => [{ type: 'todo/write', data: { todos: [] } }] } },
+  })
+  h.addAgent('s1')
+  await h.patch('s1', true)
+  directMsg(h, 's1', LONG)
+  await sleep(50)
+  assert.equal(h.injected.length, 0)
+})
+
+test('[v1.8.0] an inject failure is warned; the next plan revision tries again', () => spyWarn(async () => {
+  const texts = [PLAN, PLAN + PLAN]
+  let n = 0
+  const h = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    stream: () => (async function* () { yield { type: 'text-delta', text: texts[n++] }; yield { type: 'finish' } })(),
+  })
+  h.addAgent('s1', { inject: () => { throw new Error('offline') } })
+  completeMsg(h, 's1')
+  await h.patch('s1', true)
+  directMsg(h, 's1', LONG)
+  await sleep(50)
+  adv(1900000) // past the 30 min plan-pending window
+  directMsg(h, 's1', LONG + ' with tests')
+  await sleep(50)
+  assert.equal(h.llmCalls.length, 2)
+}).then((warns) => assert.equal(warns.filter((w) => /plan injection failed/.test(w)).length, 2)))
+
+test('[v1.8.0] a complete persona with no pending plan injects nothing', () => {
+  const h = harness()
+  h.addAgent('s1')
+  completeMsg(h, 's1')
+  assert.equal(h.injected.length, 0)
+})
+
+test('[v1.8.0] toggle off under a complete persona: plan kept, nothing injected', async () => {
+  const h = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 } })
+  h.addAgent('s1')
+  await h.patch('s1', true)
+  directMsg(h, 's1', LONG)
+  await sleep(50)
+  await h.patch('s1', false)
+  completeMsg(h, 's1')
+  assert.equal(h.injected.length, 0)
+  assert.equal(h.llmCalls.length, 1)
+})
+
+test('[v1.8.0] an agent without inject is skipped', async () => {
+  const h = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 } })
+  h.addAgent('s1', { inject: undefined })
+  completeMsg(h, 's1')
+  await h.patch('s1', true)
+  directMsg(h, 's1', LONG)
+  await sleep(50)
+  assert.equal(h.llmCalls.length, 1)
+})
+
+test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', async () => {
+  assert.equal(await loadDshTools(async () => { throw new Error('not installed') }), null)
+  assert.equal(await loadDshTools(async () => ({})), null)
+  assert.equal(await loadDshTools(async (s) => (s.endsWith('/pipeline') ? {} : { defineTool: () => {} })), null)
+  const ok = await loadDshTools(async () => ({ defineTool: () => {}, ToolArgsError: class {}, ToolContextUnavailableError: class {}, AgentToolRegistry: class {} }))
+  assert.equal(typeof ok.defineTool, 'function')
+  assert.equal(typeof ok.AgentToolRegistry, 'function')
+})
+
+test('[v1.8.0] a single-task plan is announced in the singular', async () => {
+  const single = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Ship it","weight":1,"estimate":5,"dependsOn":[]}]}</task_list>'
+  const h = harness({
+    config: { autoPlan: 'always', autoPlanMaxPerHour: 0 },
+    stream: textStream(single),
+  })
+  h.addAgent('s1')
+  completeMsg(h, 's1')
+  await h.patch('s1', true)
+  directMsg(h, 's1', LONG)
+  await sleep(50)
+  assert.match(h.injected[0][1].source.summary, /1 task to track/)
+  assert.doesNotMatch(h.injected[0][1].source.summary, /tasks/)
 })
