@@ -413,13 +413,24 @@ function resolveStateFile() {
 
 export function apply(ctx, config) {
   if (config?.shimOnly === true) {
-    // Agent-preset instance (v1.8.1): the tools service only exists inside the
-    // preset scope, so this instance mounts just the todo_write shim there and
-    // skips every command, route and listener of the full plugin. The full root
-    // instance keeps the panel, the enhancement and /enhance; both share the
+    // Agent-preset instance (v1.8.1): the tools service may still be mounting when
+    // this scope's plugins start, so the mount waits on `ctx.inject(['tools'])` —
+    // the runtime contract dsh-tool-fs declares through its static inject. The full
+    // root instance keeps the panel, the enhancement and /enhance; both share the
     // state file and the session log as the source of truth.
-    const handle = setupTodoShim(ctx, resolveStateFile(), 'enhance-prompt-shim-diag-preset.json')
-    return handle.dispose
+    let handle = null
+    let cancelWait = null
+    try {
+      cancelWait = ctx.inject(['tools'], (toolsCtx) => {
+        handle = setupTodoShim(toolsCtx, resolveStateFile(), 'enhance-prompt-shim-diag-preset.json')
+      })
+    } catch (err) {
+      console.warn('[enhance-prompt] shimOnly tools wait failed:', err?.message)
+    }
+    return () => {
+      try { if (typeof cancelWait === 'function') cancelWait() } catch { /* already gone */ }
+      if (handle) handle.dispose()
+    }
   }
   // Capture service references at activation time (context is active here).
   // HTTP request handlers run outside the active Cordis context,
