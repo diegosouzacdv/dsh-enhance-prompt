@@ -174,6 +174,25 @@ Then **Settings** → **Plugins** → **Add plugin** → select the cloned direc
 dsh plugin install @diegosouzacdv/dsh-enhance-prompt
 ```
 
+### Task Plan tracking in presets without tools (optional, e.g. `minimal`)
+
+The ✨ card, the panel and `/enhance` install themselves. What is **opt-in** is the model-facing `todo_write` in presets that mount no DSH todo tool: the tool service only exists inside a preset's scope, so the plugin also needs a row **inside that preset**. In your profile patch (`~/.dsh/profiles/<profile>/cordis.patch.yml`), override the preset and append the plugin with `shimOnly: true`. The preset row replaces its plugin list wholesale, so copy the preset's current plugin list from your existing override (or the app defaults) and add the last row:
+
+```yaml
+- id: preset-minimal
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: minimal
+    plugins:
+      # ...the preset's own plugin rows, unchanged...
+      - id: enhance-prompt-shim
+        name: '@diegosouzacdv/dsh-enhance-prompt'
+        config:
+          shimOnly: true
+```
+
+Restart the app. If tracking still doesn't start, read the diagnostics snapshots in the profile folder — `enhance-prompt-shim-diag-preset.json` (preset instance) and `enhance-prompt-shim-diag.json` (root instance). `peer: true` + `registered: true` is the healthy state; `peerSource` shows how the DSH tool package resolved (`bundle` from the app installation, `bare` via the peer, `none` = tracking off).
+
 ---
 
 ## Usage

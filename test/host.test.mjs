@@ -61,6 +61,21 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
       yield { type: 'finish' }
     })()
   }
+  // `ctx.inject(deps, cb)` like cordis: run cb now when every dep is present, else when they arrive.
+  const toolsSvc = {
+    include: (registry) => {
+      includedRegistries.push(registry)
+      return () => { const i = includedRegistries.indexOf(registry); if (i >= 0) includedRegistries.splice(i, 1) }
+    },
+    // Like DSH: a preset's own registration for the agent shadows an inherited one.
+    get: (name, scope) => {
+      const own = presetTools.get(scope)?.get(name)
+      if (own) return own
+      for (const registry of includedRegistries) { const definition = registry.get(name, scope); if (definition) return definition }
+      return undefined
+    },
+  }
+  const pendingInjects = []
   const ctx = {
     llm: {
       stream(opts) { llmCalls.push(opts); return (stream || defaultStream)(opts) },
@@ -72,25 +87,26 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     workingDirectory: { get: () => '/proj' },
     subagents: { interrupt: (id, auth) => interrupted.push([id, auth]), namesOf: (a) => ({ self: 'name-' + a.id }) },
     systemPrompt: { context: (c) => { contextProvider = c; return () => {} } },
-    ...(tools ? {
-      tools: {
-        include: (registry) => {
-          includedRegistries.push(registry)
-          return () => { const i = includedRegistries.indexOf(registry); if (i >= 0) includedRegistries.splice(i, 1) }
-        },
-        // Like DSH: a preset's own registration for the agent shadows an inherited one.
-        get: (name, scope) => {
-          const own = presetTools.get(scope)?.get(name)
-          if (own) return own
-          for (const registry of includedRegistries) { const definition = registry.get(name, scope); if (definition) return definition }
-          return undefined
-        },
-      },
-    } : {}),
+    ...(tools ? { tools: toolsSvc } : {}),
     on(name, fn) {
       (listeners[name] ||= []).push(fn)
       return () => { const i = listeners[name].indexOf(fn); if (i >= 0) listeners[name].splice(i, 1) }
     },
+    inject(deps, cb) {
+      const missing = deps.filter((d) => !(d in ctx))
+      if (!missing.length) { cb(ctx); return () => {} }
+      const rec = { deps, cb }
+      pendingInjects.push(rec)
+      return () => { const i = pendingInjects.indexOf(rec); if (i >= 0) pendingInjects.splice(i, 1) }
+    },
+  }
+  const provide = (name, value) => {
+    ctx[name] = value === undefined && name === 'tools' ? toolsSvc : value
+    for (const rec of [...pendingInjects]) {
+      if (!rec.deps.every((d) => d in ctx)) continue
+      pendingInjects.splice(pendingInjects.indexOf(rec), 1)
+      rec.cb(ctx)
+    }
   }
   const dispose = apply(ctx, config)
   const emit = (name, ...args) => { for (const fn of listeners[name] || []) fn(...args) }
@@ -125,6 +141,9 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     includedRegistries, presetTools, injected, appends, listenerCount,
     getContext: () => contextProvider,
     runCommand: (input, signal) => commandHandler({ agent: agentsById.get('s1'), rawInput: input }, signal),
+    hasCommand: () => commandHandler !== null,
+    hasRoute: () => handler !== null,
+    provide,
   }
 }
 
@@ -1029,4 +1048,93 @@ test('[v1.8.0] without ctx.tools (older host) the plugin loads and tracks commit
   h.sessionEvent('s1', 'turn/start', { turn: 1 })
   todoWrite(h, 's1', [T('x', 'in_progress')])
   assert.deepEqual((await h.get('s1')).json.rows.map((r) => [r.content, r.status]), [['x', 'in_progress']])
+})
+
+test('[v1.8.1] apply writes shim diagnostics next to the state file: peer, service, registration, reach', () => {
+  const h = harness()
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag.json'), 'utf8'))
+  // The test run resolves the DSH tool peer through test/shims/register.mjs.
+  assert.equal(diag.peer, true)
+  assert.equal(diag.peerError, null)
+  assert.equal(diag.peerSource, 'bare', 'the shims answer the bare specifier, not the app bundle')
+  assert.equal(diag.toolsService, 'present')
+  assert.equal(diag.hasInclude, 'function')
+  assert.equal(diag.hasGet, 'function')
+  assert.equal(diag.registered, true)
+  // Apply-time snapshot: no sessions exist at boot, so nothing is shown yet.
+  assert.equal(diag.knownAgents, 0)
+  assert.equal(diag.shown, 0)
+})
+
+test('[v1.8.1] without ctx.tools the diagnostics record the shim as off and the reason is visible', () => {
+  const h = harness({ tools: false })
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag.json'), 'utf8'))
+  assert.equal(diag.peer, true, 'the peer itself resolved')
+  assert.equal(diag.toolsService, 'absent')
+  assert.equal(diag.hasInclude, 'undefined')
+  assert.equal(diag.hasGet, 'undefined')
+  assert.equal(diag.registered, false)
+  assert.equal(diag.shown, 0)
+  assert.equal(diag.knownAgents, 0)
+})
+
+test('[v1.8.1] an unwritable profile dir only warns about the diagnostics file', () => {
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...a) => { warns.push(a.map(String).join(' ')) }
+  try {
+    const missing = path.join(os.tmpdir(), 'ep-diag-' + process.pid + '-does-not-exist')
+    const h = harness({ profile: path.join(missing, 'nested') })
+    h.dispose()
+    assert.ok(warns.some((w) => /shim diagnostics write failed/.test(w)), 'cause is logged: ' + JSON.stringify(warns))
+  } finally {
+    console.warn = origWarn
+  }
+})
+
+test('[v1.8.1] shimOnly preset instance mounts only the todo_write shim: no commands, route or listeners', () => {
+  const h = harness({ config: { shimOnly: true } })
+  assert.equal(h.hasCommand(), false, 'no /enhance command from the shim instance')
+  assert.equal(h.hasRoute(), false, 'no web route from the shim instance')
+  assert.equal(h.listenerCount('session/event'), 1, 'only the shim turn/start listener')
+  assert.equal(h.includedRegistries.length, 1, 'the shim registry is included in ctx.tools')
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent, source: 'startup' })
+  assert.equal(shimOf(h).get('todo_write', agent)?.name, 'todo_write', 'the new agent sees the shim')
+  h.sessionEvent('s1', 'turn/start', { turn: 1 }) // the shim instance owns this re-sync now
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag-preset.json'), 'utf8'))
+  assert.equal(diag.peer, true)
+  assert.equal(diag.toolsService, 'present')
+  assert.equal(diag.registered, true)
+  h.dispose()
+  assert.equal(h.includedRegistries.length, 0, 'dispose removes the registry from ctx.tools')
+  assert.equal(h.listenerCount('session/event'), 0, 'dispose removes the shim listener too')
+})
+
+test('[v1.8.1] shimOnly without ctx.tools waits: no diagnostics until the service arrives', () => {
+  const h = harness({ config: { shimOnly: true }, tools: false })
+  assert.equal(h.includedRegistries.length, 0, 'nothing to include')
+  assert.equal(fs.existsSync(path.join(h.profileDir, 'enhance-prompt-shim-diag-preset.json')), false, 'the snapshot is written when the shim mounts')
+  h.dispose() // disposing with a pending wait must not throw
+})
+
+test('[v1.8.1] shimOnly waits for ctx.tools and mounts the shim when the service arrives', () => {
+  const h = harness({ tools: false, config: { shimOnly: true } })
+  assert.equal(h.includedRegistries.length, 0, 'nothing mounted while the service is absent')
+  const agent = h.addAgent('s1')
+  h.provide('tools')
+  assert.equal(h.includedRegistries.length, 1, 'the shim mounts once ctx.tools arrives')
+  assert.equal(shimOf(h).get('todo_write', agent)?.name, 'todo_write', 'the agent that existed before the arrival is synced')
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag-preset.json'), 'utf8'))
+  assert.equal(diag.toolsService, 'present')
+  assert.equal(diag.registered, true)
+  h.dispose()
+  assert.equal(h.includedRegistries.length, 0, 'dispose removes the registry')
+})
+
+test('[v1.8.1] shimOnly disposal cancels the pending ctx.tools wait', () => {
+  const h = harness({ tools: false, config: { shimOnly: true } })
+  h.dispose()
+  h.provide('tools')
+  assert.equal(h.includedRegistries.length, 0, 'a disposed shim instance never mounts')
 })

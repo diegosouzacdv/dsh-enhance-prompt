@@ -174,6 +174,25 @@ Depois **Configurações** → **Plugins** → **Adicionar plugin** → selecion
 dsh plugin install @diegosouzacdv/dsh-enhance-prompt
 ```
 
+### Rastreio do Task Plan em presets sem tools (opcional, ex.: `minimal`)
+
+O botão ✨, o painel e o `/enhance` se instalam sozinhos. O que é **opcional** é o `todo_write` para o modelo em presets que não montam a tool de todo do DSH: o serviço de tools só existe dentro do escopo de um preset, então o plugin também precisa de uma linha **dentro desse preset**. No patch do seu perfil (`~/.dsh/profiles/<perfil>/cordis.patch.yml`), sobrescreva o preset e acrescente o plugin com `shimOnly: true`. A linha do preset substitui a lista de plugins inteira, então copie a lista atual do seu override existente (ou dos padrões do app) e adicione a última linha:
+
+```yaml
+- id: preset-minimal
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: minimal
+    plugins:
+      # ...as linhas próprias do preset, sem mudanças...
+      - id: enhance-prompt-shim
+        name: '@diegosouzacdv/dsh-enhance-prompt'
+        config:
+          shimOnly: true
+```
+
+Reinicie o app. Se o rastreio não começar, leia os snapshots de diagnóstico na pasta do perfil — `enhance-prompt-shim-diag-preset.json` (instância do preset) e `enhance-prompt-shim-diag.json` (instância raiz). `peer: true` + `registered: true` é o estado saudável; `peerSource` mostra como o pacote de tools do DSH resolveu (`bundle` pela instalação do app, `bare` pelo peer, `none` = rastreio desligado).
+
 ---
 
 ## Uso
