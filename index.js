@@ -141,6 +141,7 @@ const TODO_ITEM_SCHEMA = {
  * @param importer - dynamic import function (injectable for tests).
  * @returns `defineTool`, the two tool error classes and `AgentToolRegistry`, or null.
  */
+let dshToolsError = null // why the peer is missing, for the shim diagnostics snapshot
 export async function loadDshTools(importer = (specifier) => import(specifier)) {
   try {
     const [tools, pipeline] = await Promise.all([importer('@deepseek-ai/dsh-tools'), importer('@deepseek-ai/dsh-tools/pipeline')])
@@ -151,7 +152,8 @@ export async function loadDshTools(importer = (specifier) => import(specifier)) 
       ToolContextUnavailableError: tools.ToolContextUnavailableError,
       AgentToolRegistry: pipeline.AgentToolRegistry,
     }
-  } catch {
+  } catch (err) {
+    dshToolsError = err?.message || String(err)
     return null
   }
 }
@@ -599,6 +601,18 @@ export function apply(ctx, config) {
   let shimRegistry = null // the AgentToolRegistry once it is included
   let todoShim = null     // the plugin's todo_write definition
   const shimShownFor = new WeakSet() // agents currently showing the shim
+  // v1.8.1: why the todo_write shim is (not) active in this process, persisted next to
+  // the state file so a silent no-registration is always answerable after a live test.
+  const shimDiag = {
+    peer: !!dshTools,
+    peerError: dshToolsError,
+    toolsService: toolsSvc ? 'present' : 'absent',
+    hasInclude: typeof toolsSvc?.include,
+    hasGet: typeof toolsSvc?.get,
+    registered: false, // set after the registration attempt below
+    shown: 0,
+    knownAgents: 0,
+  }
   const warnShim = (err) => console.warn('[enhance-prompt] todo_write shim sync failed:', err?.message)
   if (dshTools && typeof toolsSvc?.include === 'function' && typeof toolsSvc?.get === 'function') {
     try {
@@ -612,6 +626,7 @@ export function apply(ctx, config) {
       shimRegistry = null
     }
   }
+  shimDiag.registered = !!shimRegistry
 
   /**
    * Show the shim to one agent unless its own preset already offers todo_write
@@ -630,6 +645,7 @@ export function apply(ctx, config) {
     }
     if (current === todoShim) {
       shimShownFor.add(agent)
+      shimDiag.shown++
       return
     }
     if (current) {
@@ -637,17 +653,21 @@ export function apply(ctx, config) {
       if (shimShownFor.has(agent)) {
         shimRegistry.set(agent, [])
         shimShownFor.delete(agent)
+        shimDiag.shown--
       }
       return
     }
     shimRegistry.set(agent, [TODO_WRITE_TOOL])
     shimShownFor.add(agent)
+    shimDiag.shown++
   }
 
   if (shimRegistry) {
     // Agents that already exist when the plugin loads, then every new agent.
     try {
-      for (const agent of agents.list()) syncTodoShim(agent)
+      const known = agents.list()
+      shimDiag.knownAgents = known.length
+      for (const agent of known) syncTodoShim(agent)
     } catch (err) {
       warnShim(err)
     }
@@ -664,6 +684,11 @@ export function apply(ctx, config) {
     } catch (err) {
       console.warn('[enhance-prompt] agent/created listener failed:', err?.message)
     }
+  }
+  try {
+    fs.writeFileSync(path.join(path.dirname(stateFile), 'enhance-prompt-shim-diag.json'), JSON.stringify(shimDiag))
+  } catch (err) {
+    console.warn('[enhance-prompt] shim diagnostics write failed:', err?.message)
   }
 
   // --- v1.8.0: the plan under a `complete` persona ------------------------------------
