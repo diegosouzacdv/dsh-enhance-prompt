@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-16
+
+### Fixed
+- **Task Plan tracking now works for real in presets without tools** — v1.8.0 shipped the mechanism; live testing exposed three deployment blockers, all fixed here:
+  - **Peer resolution from the running app bundle**: `loadDshTools()` now tries absolute `file:` URLs into `<exe dir>/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-tools` **first** (the layout every desktop install has — the host itself loads from the asar) and falls back to the bare `@deepseek-ai/dsh-tools` specifier (unit tests, hosts that reroute imports). Two facts made the bare specifier alone unworkable in production: npm's public peer package does not expose `./pipeline` (only the bundle's 0.3.0 build does), and a junction-linked plugin resolves imports by *realpath* — walking up from the real directory, where there is no `node_modules`
+  - **The shim mounts in the agent-preset scope**: `ctx.tools` only exists inside a preset's scope, so the root instance never saw the service it registered against. The plugin's preset row now runs a `shimOnly` composition that mounts just the `todo_write` registry (no commands, route or listeners — the root row keeps the ✨ card, the panel and `/enhance`); both instances share the state file and the session log, and the preset's own tool still shadows the shim, so standard sessions are untouched
+  - **Boot timing**: Cordis only starts a plugin once every service in its static `inject` resolves, and the preset row must not declare `tools` there (the root instance would wait forever) — so the preset instance waits for the service with `ctx.inject(['tools'], …)`, the same runtime contract `dsh-tool-fs` uses for `attachments`: the callback runs synchronously when the service already exists, otherwise when it arrives; `dispose` cancels the pending wait
+
+### Added
+- **Mount diagnostics**: each instance writes a snapshot file on mount — `enhance-prompt-shim-diag.json` (root) and `enhance-prompt-shim-diag-preset.json` (preset) in the profile folder — recording `peer`, `peerError`, `peerSource` (`bundle` | `bare` | `none`), `toolsService`, `registered`, `shown` and `knownAgents`. Support answer to "why is the panel not tracking?": read the profile folder; `peer: true` + `registered: true` is healthy
+
+### Docs
+- README (en/pt): recipe to enable Task Plan tracking in presets that mount no `dsh-tool-todo` (e.g. `minimal`) via one `shimOnly` row in the profile patch; TECHNICAL: preset-scope and boot-timing mechanics plus three new pitfalls (junction realpath, preset scope, inject timing)
+
+### Tests
+- 2 new host tests (the shim mounts once the tools service arrives and syncs pre-existing agents; disposal cancels the pending wait) and 5 coverage tests (bundle specifiers, bundle-first resolution, bundle-miss fallback to the bare peer, throwing cancel wait, no-diagnostics while waiting); `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+
 ## [1.8.0] - 2026-12-16
 
 ### Added
