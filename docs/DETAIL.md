@@ -27,7 +27,7 @@ Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 - **Smart auto plan** — with the Task Plan toggle ON (the default), a substantial direct prompt gets a small plan-only background call (never for confirmations or while a plan is running; `autoPlan: off` disables it). The `⚡` counter in the panel header shows the tokens these calls used. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
 - **Merge, never replace** — enhancing again adds new tasks to the existing plan; only the model's `todo_write` or the ⌫ button removes tasks
 - **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
-- **5 panel positions** — below the input, or floating left/right × top/bottom (persisted; the side cards wrap their header so no button is ever clipped)
+- **5 panel positions** — below the input, or floating left/right × top/bottom (persisted; the side cards wrap their header so no button is ever clipped, and the wrapped line is centred)
 - **Subagent hierarchy** — a subagent's tasks appear as sub-tasks of the parent's active task, recursively (up to 10,000 levels / rows)
 - **Persistence** — plans survive app restarts (`<profile>/enhance-prompt-state.json`, 7-day retention) and are reconciled with the session log
 - **Export** — `MD` and `{}` buttons download the task log (statuses, weights, estimates, dependencies, timestamp) as Markdown or JSON

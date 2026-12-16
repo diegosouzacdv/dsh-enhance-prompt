@@ -363,6 +363,8 @@ test('panel: side layouts wrap the header so no control is clipped by the fixed 
     const h = header(app.tree)
     assert.ok(h, 'header found in ' + layout)
     assert.equal(h.props.style.flexWrap, 'wrap', layout + ': header must wrap its controls')
+    // The wrapped second line (counters + buttons) is centred in the card, not stuck to the left.
+    assert.equal(h.props.style.justifyContent, 'center', layout + ': wrapped line is centred')
     // Every header control is still rendered and reachable (nothing dropped to save space).
     for (const label of ['toggle', 'layout', 'clear', 'export-md', 'export-json', 'close']) {
       assert.ok(byLabel(app.tree, label), layout + ': control ' + label + ' is present')
@@ -371,6 +373,7 @@ test('panel: side layouts wrap the header so no control is clipped by the fixed 
   }
   const bottom = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'bottom' } })
   assert.equal(header(bottom.app.tree).props.style.flexWrap, 'nowrap')
+  assert.equal(header(bottom.app.tree).props.style.justifyContent, 'flex-start', 'bottom: single row, title stays left')
 })
 
 test('panel: expand / collapse, dismiss by revision, panel option off, hover handlers', async () => {

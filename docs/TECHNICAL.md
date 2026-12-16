@@ -231,7 +231,7 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | Chave | Valor |
 |---|---|
 | `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle; ausente = ligado) |
-| `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom`. Nos quatro layouts laterais (cartão fixo de 310px, `overflow: hidden`) o header **quebra linha** (`flex-wrap: wrap`, `row-gap` 6px) para nenhum controle ser cortado; no `bottom` segue numa linha |
+| `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom`. Nos quatro layouts laterais (cartão fixo de 310px, `overflow: hidden`) o header **quebra linha** (`flex-wrap: wrap`, `row-gap` 6px) para nenhum controle ser cortado, e a linha quebrada (contadores + botões) fica **centralizada** (`justify-content: center`; a 1ª linha não se move porque a barra de progresso tem `flex: 1` e a preenche); no `bottom` segue numa linha, título à esquerda |
 
 ---
 
