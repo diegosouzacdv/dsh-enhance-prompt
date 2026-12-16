@@ -43,7 +43,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **🔒 Isolamento por sessão** — cada sessão vê apenas o próprio plano (`sessionId` exato via hook `inject` do slot)
 - **💾 Persistência durável** — planos, status ao vivo e preferências são salvos em `<profile>/enhance-prompt-state.json` (escrita atômica, retenção de 7 dias) e **sobrevivem a reinícios**
 - **🎨 Segue o tema** — todas as cores usam tokens de tema do DSH (`--dsw-alias-*`); o plugin acompanha o tema claro/escuro aplicado, com zero cores hardcoded
-- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo (cartão de 310px cujo header quebra linha, para nenhum controle ficar fora de alcance; a linha quebrada fica centralizada)
+- **📐 5 posições de painel, redimensionável** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo (cartão de 310px cujo header quebra linha, para nenhum controle ficar fora de alcance; a linha quebrada fica centralizada). **Arraste o canto ou as bordas livres** de um painel flutuante para redimensioná-lo — o tamanho é limitado ao viewport, salvo no `localStorage`, compartilhado pelas quatro posições flutuantes, e um duplo clique numa alça restaura o padrão
 - **📤 Exportação** — baixe o log de tarefas em **Markdown** ou **JSON** (status, pesos, estimativas, dependências, timestamps)
 - **🗑️ Limpeza segura** — o botão ⌫ pede confirmação antes de apagar o plano e parar o agente
 
@@ -268,7 +268,7 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
 
 O `cordis.patch.yml` que acompanha o plugin registra-o com `config: {}` vazio, então valem todos os padrões até você editá-lo.
 
-Preferências do client ficam no `localStorage` do navegador: `dsh-enhance-prompt-taskplan` (toggle) e `dsh-enhance-prompt-task-layout` (posição do painel). O toggle também é reportado ao Host por sessão e persistido em `enhance-prompt-state.json`.
+Preferências do client ficam no `localStorage` do navegador: `dsh-enhance-prompt-taskplan` (toggle), `dsh-enhance-prompt-task-layout` (posição do painel) e `dsh-enhance-prompt-task-size` (`{"width","height"}` dos painéis flutuantes, gravado ao redimensionar; ausente = padrão). O toggle também é reportado ao Host por sessão e persistido em `enhance-prompt-state.json`.
 
 ---
 
@@ -369,6 +369,7 @@ enhance-prompt/
 | Painel mostra plano de outra sessão | Não deveria acontecer (isolamento estrito) — atualize a página |
 | Painel congelado num progresso antigo (ex.: `PLAN 0/6` com tarefas já concluídas) | O painel não conseguiu falar com o Host. Abra o console do navegador (F12): o plugin registra `[enhance-prompt] Task Plan poll failed: HTTP <status> <corpo>` / a rejeição / `malformed body` a cada poll que falha e mantém o último estado até o Host recuperar; o log do host traz o `[enhance-prompt] Task Plan GET failed …` correspondente, com stack |
 | Botões do header cortados no painel lateral (versões antigas) | Corrigido: o header quebra linha nos layouts laterais. Numa build antiga, resete a posição pelo console: `localStorage.removeItem('dsh-enhance-prompt-task-layout')` e aperte F5 |
+| Painel flutuante com tamanho errado / quero o padrão de volta | Duplo clique em qualquer alça de redimensionamento (canto ou borda), ou rode `localStorage.removeItem('dsh-enhance-prompt-task-size')` e aperte F5. O tamanho é sempre limitado ao viewport, então o painel nunca sai da tela |
 | Tasks perdidas após reinício | Confira se `<profile>/enhance-prompt-state.json` existe e é gravável |
 | Mudanças no Host não aplicam | Módulos do Host ficam em cache — reinicie o app (mudanças no client só precisam de F5) |
 | "cannot get required service" | Reinstale o plugin (Remover → Adicionar plugin) |

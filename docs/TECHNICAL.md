@@ -232,6 +232,7 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 |---|---|
 | `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle; ausente = ligado) |
 | `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom`. Nos quatro layouts laterais (cartão fixo de 310px, `overflow: hidden`) o header **quebra linha** (`flex-wrap: wrap`, `row-gap` 6px) para nenhum controle ser cortado, e a linha quebrada (contadores + botões) fica **centralizada** (`justify-content: center`; a 1ª linha não se move porque a barra de progresso tem `flex: 1` e a preenche); no `bottom` segue numa linha, título à esquerda |
+| `dsh-enhance-prompt-task-size` | `{"width":<int>,"height":<int>}` dos painéis flutuantes — **um tamanho só, compartilhado** pelos quatro layouts laterais. Gravado apenas no `pointerup` (não a cada movimento). Ausente/corrupto = padrão (`width` 310, altura `min(64vh, 560px)`). Redimensionamento: só as **bordas livres** recebem alça (a âncora nunca se move — em `right-bottom` as bordas móveis são a esquerda e o topo, e o canto fica no topo-esquerdo); canto = largura+altura, borda vertical = largura, borda horizontal = altura. **Clamp** sempre: largura em `[220, vw−28]`, altura em `[160, vh−70]` — o painel nunca sai da tela. Duplo clique numa alça = tamanho padrão (`null` gravado). Listeners de `pointermove/pointerup` no `document` só durante o arrasto (removidos no `pointerup` e no unmount) |
 
 ---
 
