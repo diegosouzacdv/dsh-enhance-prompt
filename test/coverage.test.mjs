@@ -1148,6 +1148,41 @@ test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', asy
   assert.equal(typeof ok.AgentToolRegistry, 'function')
 })
 
+test('[v1.8.1] bundleToolSpecifiers points into the running desktop app bundle', async () => {
+  const { bundleToolSpecifiers } = await import('../index.js')
+  const { fileURLToPath } = await import('node:url')
+  const spec = bundleToolSpecifiers('C:\\Apps\\DSH\\DeepSeek Harness.exe')
+  assert.equal(fileURLToPath(spec.index), 'C:\\Apps\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-tools\\lib\\index.js')
+  assert.equal(fileURLToPath(spec.pipeline), 'C:\\Apps\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-tools\\lib\\pipeline.js')
+})
+
+test('[v1.8.1] loadDshTools tries the app bundle first and records the bundle source', async () => {
+  const { bundleToolSpecifiers } = await import('../index.js')
+  const seen = []
+  const spec = bundleToolSpecifiers(process.execPath)
+  const ok = { defineTool: () => {}, ToolArgsError: class {}, ToolContextUnavailableError: class {} }
+  const r = await loadDshTools(async (s) => {
+    seen.push(s)
+    return s.endsWith('pipeline.js') ? { AgentToolRegistry: class {} } : ok
+  })
+  assert.equal(typeof r.AgentToolRegistry, 'function')
+  assert.deepEqual(seen, [spec.index, spec.pipeline], 'only the two bundle specifiers were attempted')
+})
+
+test('[v1.8.1] a bundle miss falls back to the bare peer specifiers', async () => {
+  const { bundleToolSpecifiers } = await import('../index.js')
+  const seen = []
+  const spec = bundleToolSpecifiers(process.execPath)
+  const ok = { defineTool: () => {}, ToolArgsError: class {}, ToolContextUnavailableError: class {} }
+  const r = await loadDshTools(async (s) => {
+    seen.push(s)
+    if (s === spec.index || s === spec.pipeline) throw new Error('ERR_MODULE_NOT_FOUND')
+    return s.endsWith('/pipeline') ? { AgentToolRegistry: class {} } : ok
+  })
+  assert.equal(typeof r.AgentToolRegistry, 'function')
+  assert.deepEqual(seen, [spec.index, spec.pipeline, '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tools/pipeline'])
+})
+
 test('[v1.8.0] a single-task plan is announced in the singular', async () => {
   const single = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Ship it","weight":1,"estimate":5,"dependsOn":[]}]}</task_list>'
   const h = harness({

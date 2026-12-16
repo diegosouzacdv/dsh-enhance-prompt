@@ -1056,6 +1056,7 @@ test('[v1.8.1] apply writes shim diagnostics next to the state file: peer, servi
   // The test run resolves the DSH tool peer through test/shims/register.mjs.
   assert.equal(diag.peer, true)
   assert.equal(diag.peerError, null)
+  assert.equal(diag.peerSource, 'bare', 'the shims answer the bare specifier, not the app bundle')
   assert.equal(diag.toolsService, 'present')
   assert.equal(diag.hasInclude, 'function')
   assert.equal(diag.hasGet, 'function')
