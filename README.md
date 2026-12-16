@@ -43,7 +43,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
 - **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
 - **🎨 Theme-aware** — every color uses DSH theme tokens (`--dsw-alias-*`); the plugin follows the applied light/dark theme with zero hardcoded colors
-- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom (a 310px card whose header wraps, so every control stays reachable; the wrapped line is centred)
+- **📐 5 panel positions, resizable** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom (a 310px card whose header wraps, so every control stays reachable; the wrapped line is centred). **Drag the corner or the free edges** of a floating panel to resize it — the size is clamped to the viewport, saved in `localStorage`, shared by the four floating positions, and a double-click on a handle restores the default
 - **📤 Export** — download the task log as **Markdown** or **JSON** (statuses, weights, estimates, dependencies, timestamps)
 - **🗑️ Safe clear** — the ⌫ button asks for confirmation before wiping the plan and stopping the agent
 
@@ -268,7 +268,7 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
 
 The shipped `cordis.patch.yml` registers the plugin with an empty `config: {}`, so all defaults apply until you edit it.
 
-Client-side preferences are stored in the browser's `localStorage`: `dsh-enhance-prompt-taskplan` (toggle) and `dsh-enhance-prompt-task-layout` (panel position). The toggle is also reported to the Host per session and persisted in `enhance-prompt-state.json`.
+Client-side preferences are stored in the browser's `localStorage`: `dsh-enhance-prompt-taskplan` (toggle), `dsh-enhance-prompt-task-layout` (panel position) and `dsh-enhance-prompt-task-size` (`{"width","height"}` of the floating panels, written on resize; absent = default). The toggle is also reported to the Host per session and persisted in `enhance-prompt-state.json`.
 
 ---
 
@@ -369,6 +369,7 @@ enhance-prompt/
 | Deep mode ignores the conversation | Check the host log for `deriveMessages()/snapshotEvents() unavailable`; the enhance response reports `context.messages` |
 | Panel frozen on a stale progress (e.g. `PLAN 0/6` while tasks are done) | The panel could not reach the Host. Open the browser console (F12): the plugin logs `[enhance-prompt] Task Plan poll failed: HTTP <status> <body>` / the rejection / `malformed body` on every failing poll and keeps the last state until the Host recovers; the host log carries the matching `[enhance-prompt] Task Plan GET failed …` with the stack |
 | Side panel's header buttons are cut off (older versions) | Fixed: the header wraps in the side layouts. On an older build, reset the position from the console: `localStorage.removeItem('dsh-enhance-prompt-task-layout')` and press F5 |
+| Floating panel is the wrong size / I want the default back | Double-click any resize handle (corner or edge), or run `localStorage.removeItem('dsh-enhance-prompt-task-size')` and press F5. The size is always clamped to the viewport, so a panel can never go off-screen |
 | "LLM request timed out" | Model took >2 min — try Quick mode or a faster model |
 | Panel shows another session's plan | Shouldn't happen (strict isolation) — refresh the page |
 | Tasks lost after restart | Check `<profile>/enhance-prompt-state.json` exists and is writable |

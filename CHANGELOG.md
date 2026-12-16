@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Resizable floating panels**: in the four side layouts (`right-bottom`, `right-top`, `left-top`, `left-bottom`) the user can now drag the **corner** (width + height) or the **free edges** (vertical edge = width, horizontal edge = height) to resize the Task Plan panel. The anchors stay in the corners, so the panel only ever grows inward; only the edges that actually move get a handle (in `right-bottom` those are the left and top edges, and the corner sits top-left). The size is **clamped to the viewport** (width 220–`vw−28`, height 160–`vh−70`), so a panel can never go off-screen
+- **The size is remembered**: one size shared by the four floating layouts, saved to `localStorage` as `dsh-enhance-prompt-task-size` on `pointerup` (not on every move), restored on the next mount; a corrupt or missing entry falls back to the default, and a throwing storage never breaks the drag. A **double-click on any handle** restores the default size (310 × `min(64vh, 560px)`)
+- Regression test (`test/client.test.mjs`): handles present only in the side layouts and on the free edges; corner/edge drags with the right axis, direction and clamps; persistence on `pointerup`; reset on double-click; restoration in every side layout; corrupt/throwing storage
+
 ## [1.6.5] - 2026-12-16
 
 Fix cycle from the live v1.6.4 check of the Task Plan panel (branch `fix/task-panel-side-layout-header-overflow`).
