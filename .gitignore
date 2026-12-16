@@ -37,3 +37,8 @@ package-lock.json
 __local_hashes.json
 ~/
 
+# System-test cycle scratch/evidence (_m3_*, _m5_*...): kept locally, results live in .agents/system-test/
+_m[0-9]*/
+_m[0-9]*.*
+
+
