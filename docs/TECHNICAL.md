@@ -162,7 +162,9 @@ Cada subagente local tem **sessão própria**, e a lista do `todo_write` pertenc
 
 ### 3.7 Reconciliação com o log da sessão
 
-O log da sessão é a fonte da verdade (event-sourced; o `todo/write` é reconstruído no replay). Na primeira `GET` de cada sessão por processo, se há agente vivo, o host varre `session.snapshotEvents()` de trás para frente, acha o último `todo/write` e, se a lista difere do estado em memória, faz o fold dele. Isso cobre sessões reabertas, JSON perdido ou desatualizado, e eventos ocorridos com o plugin desligado. Se a API não existir ou a varredura falhar, nada muda.
+O log da sessão é a fonte da verdade (event-sourced; o `todo/write` é reconstruído no replay). Na primeira `GET` de cada sessão por processo, se há agente vivo, o host varre `session.snapshotEvents()` de trás para frente, acha o último `todo/write` e, se a lista difere do estado em memória, faz o fold dele. Isso cobre sessões reabertas, JSON perdido ou desatualizado, e eventos ocorridos com o plugin desligado. Se a API não existir, nada muda; se a varredura **falhar** (sessão fria ou pela metade logo após um restart do host), nada muda **mas a causa vai para o console** (`[enhance-prompt] session log read failed:` / `log reconciliation failed`), nunca em silêncio.
+
+O caminho do `GET` é **autocontido**: qualquer exceção inesperada (composição das rows, árvore de subagentes corrompida, query malformada) é logada **com stack** (`[enhance-prompt] Task Plan GET failed …`) e respondida com **200** e um plano vazio bem-formado — o painel nunca recebe um 500 da rota (um 500 ao vivo congelou o painel num snapshot antigo `0/6`). Pelo mesmo motivo o **cliente nunca falha em silêncio**: resposta não-2xx, `fetch` rejeitado ou corpo malformado são reportados no console do navegador (`[enhance-prompt] Task Plan poll …`), o último estado e o stamp `since` são mantidos, e o próximo poll bom recupera. Um corpo de erro **não** é tratado como "sem plano" (o painel não some).
 
 ---
 
@@ -229,7 +231,7 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | Chave | Valor |
 |---|---|
 | `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle; ausente = ligado) |
-| `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom` |
+| `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom`. Nos quatro layouts laterais (cartão fixo de 310px, `overflow: hidden`) o header **quebra linha** (`flex-wrap: wrap`, `row-gap` 6px) para nenhum controle ser cortado; no `bottom` segue numa linha |
 
 ---
 
@@ -307,6 +309,9 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | 40 | Depois do ✨ não havia volta: só Ctrl+Z nativo do editor (que não restaura o `setDraft`) | Undo próprio: snapshot do rascunho pré-✨ + listener `document` `keydown` (Ctrl/Cmd+Z, sem Shift, one-shot, só no modo bridged com `setDraft`); novo ✨ substitui o snapshot (BR-154) |
 | 41 | Tooltip do ✨ e título do painel eram apenas em inglês, embora o pacote já shipasse locales | Locales servidos na rota (`ui: { en, pt }`), consumidos via `GET ?ui=1` (card) e no poll (painel), com fallback embutido (BR-156) |
 | 42 | `window.confirm` que lança: apagar o plano tratava como cancelado, mas chips/substituição tratavam como confirmado — assimetria aparente | Deliberada: ação destrutiva falha fechada (o ⌫ nunca apaga por acidente); substituição é não-destrutiva (o original fica na mensagem e é desfazível com Ctrl+Z), então falha aberta para não travar o fluxo (S-3) |
+| 43 | Nos quatro layouts laterais o painel é um cartão fixo de 310px com `overflow: hidden`, mas o header era um flex `nowrap` com título, modo, toggle, barra, contadores e 5 botões — todos `flexShrink: 0`: os controles finais (layout, ⌫, MD, `{}`, ×) eram cortados e o usuário perdia o único caminho de volta ao layout `bottom` | Header com `flex-wrap: wrap` + `row-gap` 6px nos layouts laterais; `bottom` segue numa linha (checagem ao vivo v1.6.4, item g) |
+| 44 | Resposta não-2xx do `GET` era parseada como JSON: o corpo `{"error": …}` (sem `planId`) caía no ramo "sem plano" e **escondia o painel**; `fetch` rejeitado mantinha o snapshot antigo sem nada no console — um 500 ao vivo congelou o painel em `0/6` sem pista | O poll reporta `HTTP <status> <corpo>` / rejeição / corpo malformado no console, **mantém** o último estado e o stamp `since`, e recupera no próximo poll bom; corpo de erro nunca é tratado como "sem plano" |
+| 45 | `lastTodoWriteFromLog` e `reconcileFromLog` tinham `catch {}` bare: a causa de uma leitura de log falhando (sessão fria logo após restart do host) sumia; e o `GET` podia responder 500 bruto pelo `catch` da rota | Causa logada nos dois pontos; o `GET` é autocontido: qualquer throw é logado **com stack** e respondido com **200** e plano vazio (corpo sempre parseável, mesmo com headers já enviados) |
 
 ---
 
