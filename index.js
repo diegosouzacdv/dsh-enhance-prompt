@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const QUICK_SYSTEM_PROMPT = `You are a prompt engineer. Expand the user's brief prompt into a clearer, more specific, and technically precise version. Rules:
 1. Preserve the original intent exactly.
@@ -135,27 +135,63 @@ const TODO_ITEM_SCHEMA = {
 }
 
 /**
- * Resolve the DSH tool APIs the shim needs from the running installation
- * (optional peer `@deepseek-ai/dsh-tools`). `null` where the package is absent
- * (older hosts, bare test runs): the shim and the plan injection then stay off.
+ * Absolute file-URL specifiers for the DSH tools package inside the running
+ * desktop app: `<exe dir>/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-tools`.
+ * Importing by absolute path is what makes the optional peer work for every user:
+ * npm's public `@deepseek-ai/dsh-tools` lacks the `./pipeline` export, and a
+ * junction-installed plugin resolves imports by realpath with no `node_modules`
+ * walk-up — so the bare specifier can never work on its own. The host process
+ * itself loads from the asar, so these imports resolve there natively.
+ * @param execPath - the running executable path (`process.execPath`).
+ * @returns `{ index, pipeline }` file-URL specifiers.
+ */
+export function bundleToolSpecifiers(execPath = process.execPath) {
+  try {
+    const pkg = path.join(path.dirname(execPath), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools')
+    return {
+      index: pathToFileURL(path.join(pkg, 'lib', 'index.js')).href,
+      pipeline: pathToFileURL(path.join(pkg, 'lib', 'pipeline.js')).href,
+    }
+  /* node:coverage ignore next */ // unreachable defensive guard: path.dirname/pathToFileURL do not throw on supported platforms
+  } catch { return null }
+}
+
+/**
+ * Resolve the DSH tool APIs the shim needs: first from the running app bundle
+ * (absolute paths, see `bundleToolSpecifiers`), then from the bare optional
+ * peer `@deepseek-ai/dsh-tools` (unit tests, hosts that reroute imports).
+ * `null` where both fail: the shim and the plan injection then stay off, and
+ * the diagnostics snapshot records why (`peerError`/`peerSource`).
  * @param importer - dynamic import function (injectable for tests).
  * @returns `defineTool`, the two tool error classes and `AgentToolRegistry`, or null.
  */
 let dshToolsError = null // why the peer is missing, for the shim diagnostics snapshot
+let dshToolsSource = 'none' // 'bundle' | 'bare' | 'none' — how the peer resolved
 export async function loadDshTools(importer = (specifier) => import(specifier)) {
-  try {
-    const [tools, pipeline] = await Promise.all([importer('@deepseek-ai/dsh-tools'), importer('@deepseek-ai/dsh-tools/pipeline')])
-    if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') return null
-    return {
-      defineTool: tools.defineTool,
-      ToolArgsError: tools.ToolArgsError,
-      ToolContextUnavailableError: tools.ToolContextUnavailableError,
-      AgentToolRegistry: pipeline.AgentToolRegistry,
+  const attempts = []
+  const spec = bundleToolSpecifiers()
+  if (spec) attempts.push(['bundle', spec.index, spec.pipeline])
+  attempts.push(['bare', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tools/pipeline'])
+  let lastError = null
+  for (const [source, indexSpec, pipelineSpec] of attempts) {
+    try {
+      const [tools, pipeline] = await Promise.all([importer(indexSpec), importer(pipelineSpec)])
+      if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') continue
+      dshToolsError = null
+      dshToolsSource = source
+      return {
+        defineTool: tools.defineTool,
+        ToolArgsError: tools.ToolArgsError,
+        ToolContextUnavailableError: tools.ToolContextUnavailableError,
+        AgentToolRegistry: pipeline.AgentToolRegistry,
+      }
+    } catch (err) {
+      lastError = err
     }
-  } catch (err) {
-    dshToolsError = err?.message || String(err)
-    return null
   }
+  dshToolsSource = 'none'
+  dshToolsError = lastError?.message || String(lastError)
+  return null
 }
 const dshTools = await loadDshTools()
 
@@ -275,6 +311,7 @@ function setupTodoShim(ctx, stateFile, diagFile) {
   const shimDiag = {
     peer: !!dshTools,
     peerError: dshToolsError,
+    peerSource: dshToolsSource, // how the peer resolved: 'bundle' | 'bare' | 'none'
     toolsService: toolsSvc ? 'present' : 'absent',
     hasInclude: typeof toolsSvc?.include,
     hasGet: typeof toolsSvc?.get,
