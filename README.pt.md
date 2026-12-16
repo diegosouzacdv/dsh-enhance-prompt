@@ -43,7 +43,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **🔒 Isolamento por sessão** — cada sessão vê apenas o próprio plano (`sessionId` exato via hook `inject` do slot)
 - **💾 Persistência durável** — planos, status ao vivo e preferências são salvos em `<profile>/enhance-prompt-state.json` (escrita atômica, retenção de 7 dias) e **sobrevivem a reinícios**
 - **🎨 Segue o tema** — todas as cores usam tokens de tema do DSH (`--dsw-alias-*`); o plugin acompanha o tema claro/escuro aplicado, com zero cores hardcoded
-- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo
+- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo (cartão de 310px cujo header quebra linha, para nenhum controle ficar fora de alcance)
 - **📤 Exportação** — baixe o log de tarefas em **Markdown** ou **JSON** (status, pesos, estimativas, dependências, timestamps)
 - **🗑️ Limpeza segura** — o botão ⌫ pede confirmação antes de apagar o plano e parar o agente
 
@@ -367,6 +367,8 @@ enhance-prompt/
 | Modo Deep ignora a conversa | Veja no log do host `deriveMessages()/snapshotEvents() unavailable`; a resposta do enhance informa `context.messages` |
 | "LLM request timed out" | O modelo levou >2 min — tente o modo Quick ou um modelo mais rápido |
 | Painel mostra plano de outra sessão | Não deveria acontecer (isolamento estrito) — atualize a página |
+| Painel congelado num progresso antigo (ex.: `PLAN 0/6` com tarefas já concluídas) | O painel não conseguiu falar com o Host. Abra o console do navegador (F12): o plugin registra `[enhance-prompt] Task Plan poll failed: HTTP <status> <corpo>` / a rejeição / `malformed body` a cada poll que falha e mantém o último estado até o Host recuperar; o log do host traz o `[enhance-prompt] Task Plan GET failed …` correspondente, com stack |
+| Botões do header cortados no painel lateral (versões antigas) | Corrigido: o header quebra linha nos layouts laterais. Numa build antiga, resete a posição pelo console: `localStorage.removeItem('dsh-enhance-prompt-task-layout')` e aperte F5 |
 | Tasks perdidas após reinício | Confira se `<profile>/enhance-prompt-state.json` existe e é gravável |
 | Mudanças no Host não aplicam | Módulos do Host ficam em cache — reinicie o app (mudanças no client só precisam de F5) |
 | "cannot get required service" | Reinstale o plugin (Remover → Adicionar plugin) |

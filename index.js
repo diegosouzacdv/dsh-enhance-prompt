@@ -643,7 +643,12 @@ export function apply(ctx, config) {
         }
       }
       return undefined // scanned the whole log: no todo/write
-    } catch { return null }
+    } catch (err) {
+      // A cold or half-restored session (right after a host restart) may throw here. The
+      // panel keeps the in-memory list; the cause is logged, never swallowed.
+      console.warn('[enhance-prompt] session log read failed:', err?.message || String(err))
+      return null
+    }
   }
 
   /** Once per session per process: rebuild the live list from the durable log. */
@@ -660,7 +665,12 @@ export function apply(ctx, config) {
       const sig = (list) => (list || []).map((t) => (t.status || '') + '|' + String(t.content ?? '').trim()).join('\n')
       if (current && sig(current.filter((t) => !t.auto)) === sig(logged)) return
       foldTodosInto(sid, logged)
-    } catch { /* reconciliation is best-effort */ }
+    } catch (err) {
+      // Reconciliation is best-effort (the panel keeps serving the in-memory list), but
+      // the cause is logged: a half-restored session right after a host restart must
+      // not fail invisibly.
+      console.warn('[enhance-prompt] log reconciliation failed for session ' + sid + ':', err?.message || String(err))
+    }
   }
 
   // --- Subagent hierarchy ---
@@ -1194,37 +1204,52 @@ export function apply(ctx, config) {
 
           // --- GET: live Task Plan state for the client panel ---
           if (req.method === 'GET') {
-            const url = new URL(req.url || '/', 'http://localhost')
-            const sid = url.searchParams.get('session')
-            const since = url.searchParams.get('since')
-            // STRICT per-session isolation: never leak another session's plan.
-            if (sid) reconcileFromLog(sid)
-            const state = sid ? todoState.get(sid) : undefined
-            const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-            if (!hasTree) {
-              res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
-              return
+            // Read-only bookkeeping: whatever happens below, the client gets a usable 200
+            // (a 500 here froze the live panel on a stale snapshot) and the cause is logged
+            // with its stack, so a broken path is never invisible.
+            let sid = null
+            try {
+              const url = new URL(req.url || '/', 'http://localhost')
+              sid = url.searchParams.get('session')
+              const since = url.searchParams.get('since')
+              // STRICT per-session isolation: never leak another session's plan.
+              if (sid) reconcileFromLog(sid)
+              const state = sid ? todoState.get(sid) : undefined
+              const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
+              res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+              if (!hasTree) {
+                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
+                return
+              }
+              const stamp = treeStamp(sid)
+              if (since && since === stamp) {
+                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
+                return
+              }
+              res.end(JSON.stringify({
+                planId: state?.planId || 'tree',
+                rev: state?.rev || 0,
+                mode: state?.mode || detailLevel,
+                tasks: state?.tasks || [],
+                todos: state?.todos ?? null,
+                source: state?.source || 'plan',
+                updatedAt: state?.updatedAt || 0,
+                stamp,
+                rows: composeRows(sid),
+                usage: usageStats.get(sid) || null,
+                panel: panelMode,
+                ui: servedUi,
+              }))
+            } catch (err) {
+              console.warn('[enhance-prompt] Task Plan GET failed' + (sid ? ' for session ' + sid : '') + ':', err?.stack || err?.message || String(err))
+              // Headers already sent (status locked to 200): only the body is completed; otherwise the
+              // degraded answer is written from scratch. Either way the client gets a parseable plan.
+              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: null, panel: panelMode, ui: servedUi })
+              if (!res.headersSent) {
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+              }
+              if (!res.writableEnded) res.end(degraded)
             }
-            const stamp = treeStamp(sid)
-            if (since && since === stamp) {
-              res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
-              return
-            }
-            res.end(JSON.stringify({
-              planId: state?.planId || 'tree',
-              rev: state?.rev || 0,
-              mode: state?.mode || detailLevel,
-              tasks: state?.tasks || [],
-              todos: state?.todos ?? null,
-              source: state?.source || 'plan',
-              updatedAt: state?.updatedAt || 0,
-              stamp,
-              rows: composeRows(sid),
-              usage: usageStats.get(sid) || null,
-              panel: panelMode,
-              ui: servedUi,
-            }))
             return
           }
 

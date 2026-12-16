@@ -100,6 +100,9 @@ function env(opts = {}) {
   const { React, mountRoot } = makeReact()
   const ls = new Map(Object.entries(opts.ls || {}))
   const handlers = {}
+  // The plugin warns on the console when a poll fails (a silent failure froze the live panel once).
+  const consoleWarns = []
+  const fakeConsole = { ...console, warn: (...a) => consoleWarns.push(a.join(' ')), error: (...a) => consoleWarns.push(a.join(' ')) }
   const timers = []; let timerId = 0; let nowT = 0
   const addTimer = (fn, ms, repeat) => { const id = ++timerId; timers.push({ id, fn, due: nowT + ms, ms, repeat }); return id }
   const e = {
@@ -107,7 +110,7 @@ function env(opts = {}) {
     fetchHandler: () => ({ status: 200, body: '{}' }),
     navigator: { language: opts.lang ?? 'en-US' },
     observers: [], resizeObservers: [], editors: {}, fallbackEditor: null, dock: null,
-    loadedModule: null, disposed: [],
+    loadedModule: null, disposed: [], consoleWarns,
     advance(ms) {
       const end = nowT + ms
       for (;;) {
@@ -163,7 +166,7 @@ function env(opts = {}) {
     return Promise.resolve({ ok: (r.status ?? 200) < 400, status: r.status ?? 200, text: () => Promise.resolve(typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? {})) })
   }
   const sandbox = {
-    window: win, document: doc, localStorage, fetch, console, navigator: e.navigator, AbortController, encodeURIComponent, Date, Math, JSON,
+    window: win, document: doc, localStorage, fetch, console: fakeConsole, navigator: e.navigator, AbortController, encodeURIComponent, Date, Math, JSON,
     setTimeout: (fn, ms) => addTimer(fn, ms, false), clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1) },
     setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1) },
     Blob: class { constructor(parts, o) { this.parts = parts; this.type = o?.type } },
@@ -242,6 +245,53 @@ test('panel: polling states (no plan, plan, unchanged, malformed, rejected, stam
   const n = e.fetchCalls.length; e.advance(5000); assert.equal(e.fetchCalls.length, n, 'interval cleared on unmount')
 })
 
+test('panel: an HTTP error from the poll keeps the last state and is reported on the console (never silent)', async () => {
+  // Regression (live v1.6.4): the host answered the GET with 500 and the panel silently froze on its
+  // last snapshot (PLAN 0/6) with nothing in the console from the plugin, so the root cause was
+  // invisible. An error status must (1) keep the panel and its data, (2) NOT be parsed as "no plan"
+  // (which would hide the panel), and (3) be reported once per failing poll with status and body.
+  const e = env()
+  let reply = jsonRes(planState())
+  e.fetchHandler = () => reply
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' })
+  await settle(); assert.ok(app.tree, 'panel is up')
+  const before = textOf(app.tree)
+  const warnsBefore = e.consoleWarns.length
+  reply = jsonRes({ error: 'boom from the host' }, 500); e.advance(1500); await settle()
+  assert.ok(app.tree, 'panel stays after a 500')
+  assert.equal(textOf(app.tree), before, 'last snapshot is kept, not replaced')
+  assert.match(e.fetchCalls.at(-1).url, /since=st1/, 'the client keeps polling with its last stamp')
+  assert.equal(e.consoleWarns.length, warnsBefore + 1, 'one warning per failing poll')
+  assert.match(e.consoleWarns.at(-1), /500/)
+  assert.match(e.consoleWarns.at(-1), /boom from the host/)
+  // A network failure (rejected fetch) is reported too, and also keeps the state.
+  reply = new Error('offline'); e.advance(1500); await settle()
+  assert.ok(app.tree); assert.match(e.consoleWarns.at(-1), /offline/)
+  // A polyfilled response without `status` (ok:false) and a non-Error rejection are reported as well.
+  reply = Promise.resolve({ ok: false, text: () => Promise.resolve('{"error":"no status field"}') }); e.advance(1500); await settle()
+  assert.ok(app.tree); assert.match(e.consoleWarns.at(-1), /HTTP undefined .*no status field/)
+  reply = Promise.resolve({ ok: undefined, status: 503, text: () => Promise.resolve('{"error":"status only"}') }); e.advance(1500); await settle()
+  assert.ok(app.tree); assert.match(e.consoleWarns.at(-1), /HTTP 503 .*status only/)
+  // An error status with an empty body is reported too (nothing to show but the status).
+  reply = { status: 502, body: '' }; e.advance(1500); await settle()
+  assert.ok(app.tree); assert.equal(e.consoleWarns.at(-1), '[enhance-prompt] Task Plan poll failed: HTTP 502 ')
+  // An empty 2xx body is a malformed body: reported, state kept.
+  reply = { status: 200, body: '' }; e.advance(1500); await settle()
+  assert.ok(app.tree); assert.equal(e.consoleWarns.at(-1), '[enhance-prompt] Task Plan poll returned a malformed body: ')
+  reply = Promise.reject('plain string rejection'); e.advance(1500); await settle()
+  assert.ok(app.tree); assert.match(e.consoleWarns.at(-1), /plain string rejection/)
+  // A malformed 2xx body is reported (not ignored) and keeps the state.
+  reply = { status: 200, body: 'not json' }; e.advance(1500); await settle()
+  assert.ok(app.tree); assert.match(e.consoleWarns.at(-1), /malformed body: not json/)
+  // Recovery: the next good answer replaces the state and the stamp moves on.
+  reply = jsonRes(planState({ stamp: 'st2', rows: [row({ id: 'T2', content: 'second' })] }))
+  e.advance(1500); await settle()
+  assert.match(textOf(app.tree), /second/)
+  reply = jsonRes(planState({ stamp: 'st2' }), 200); e.advance(1500); await settle()
+  const n = e.consoleWarns.length; assert.match(e.fetchCalls.at(-1).url, /since=st2/)
+  assert.equal(e.consoleWarns.length, n, 'a good poll does not warn')
+})
+
 test('panel: reports the toggle preference, follows toggle events and honours localStorage failures', async () => {
   const e = env({ ls: { 'dsh-enhance-prompt-taskplan': '0' } })
   e.fetchHandler = () => jsonRes(planState())
@@ -298,6 +348,29 @@ test('panel: layouts cycle through all five positions; floating layouts portal t
   const noPortal = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-top' }, reactDom: 'noportal' }); assert.ok(noPortal.app.tree)
   const bad = await panelWith(planState(), { lsThrows: true }); bad.app.tree // layout falls back to bottom; saveLayout failure is contained
   byLabel(bad.app.tree, 'layout').props.onClick(evt())
+})
+
+test('panel: side layouts wrap the header so no control is clipped by the fixed 310px panel', async () => {
+  // Regression (live v1.6.4 check, item g): in the four floating layouts the panel is
+  // position:fixed, 310px wide and overflow:hidden, but the header was a nowrap flex row
+  // holding the title, LIVE/PLAN, toggle, progress bar, counters and 5 buttons, every one
+  // flexShrink:0. The trailing controls (layout, clear, MD, {}, close) were cut off and
+  // the user lost the only way back to the bottom layout. The header must wrap.
+  const header = (tree) => findAll(tree, (n) => n.props.style?.cursor === 'pointer' && n.props.onClick && !n.props['aria-label'])[0]
+  for (const layout of ['right-bottom', 'right-top', 'left-top', 'left-bottom']) {
+    const { app } = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': layout } })
+    assert.ok(app.tree, layout)
+    const h = header(app.tree)
+    assert.ok(h, 'header found in ' + layout)
+    assert.equal(h.props.style.flexWrap, 'wrap', layout + ': header must wrap its controls')
+    // Every header control is still rendered and reachable (nothing dropped to save space).
+    for (const label of ['toggle', 'layout', 'clear', 'export-md', 'export-json', 'close']) {
+      assert.ok(byLabel(app.tree, label), layout + ': control ' + label + ' is present')
+    }
+    // The bottom layout keeps its single-row header (it spans the composer card).
+  }
+  const bottom = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'bottom' } })
+  assert.equal(header(bottom.app.tree).props.style.flexWrap, 'nowrap')
 })
 
 test('panel: expand / collapse, dismiss by revision, panel option off, hover handlers', async () => {

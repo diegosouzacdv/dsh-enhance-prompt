@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.5] - 2026-12-16
+
+Fix cycle from the live v1.6.4 check of the Task Plan panel (branch `fix/task-panel-side-layout-header-overflow`).
+
+### Fixed
+- **Side layouts clipped the panel header**: in `right-bottom`, `right-top`, `left-top` and `left-bottom` the panel is a fixed 310px-wide, `overflow: hidden` card, but the header was a `nowrap` flex row holding the title, mode, toggle, progress bar, counters and five buttons — every one `flexShrink: 0`. The trailing controls (layout, ⌫, MD, `{}`, ×) were cut off, so the user lost the only way back to the bottom layout. The header now **wraps** in the four floating layouts (`flex-wrap: wrap` + 6px `row-gap`); the bottom layout keeps its single row (live check, item g)
+- **The panel swallowed poll failures silently**: a non-2xx answer from the GET route was parsed as JSON, and its `{"error": …}` body (no `planId`) was taken for "no plan" — **hiding the panel**; a rejected fetch only kept the last snapshot with nothing in the console. The poll now reports `HTTP <status> <body>` / the rejection / a malformed body on the console (`[enhance-prompt] Task Plan poll …`), keeps the last state and the `since` stamp, and recovers on the next good answer
+- **The GET route could answer 500** (a bare `{ error }` from the route-level catch) and froze the live panel on a stale `0/6` snapshot; the cause was swallowed twice (`lastTodoWriteFromLog` and `reconcileFromLog` had bare `catch {}`). The GET path is now self-contained: any unexpected throw is **logged with its stack** and answered with a usable **200** (empty plan), and a failing session-log read (cold/half-restored session right after a host restart) logs its message instead of vanishing
+
+### Added
+- Regression tests: header wraps in the four side layouts and stays `nowrap` in `bottom` (`test/client.test.mjs`); a 500 / rejected fetch / malformed body keeps the panel, warns once per failing poll and recovers (`test/client.test.mjs`); a throwing `snapshotEvents()` and a malformed `session` query still answer 200 with the cause logged (`test/host.test.mjs`)
+
 ## [1.6.4] - 2026-12-15
 
 Client UI and packaging verified rule by rule by a full system-test cycle (skill `system-test` 1.2.0, 2026-12-15): 43 rules, 473 declarative browser tests, 16/16 mutation tests killed — plus the docs/test fixes found by the previous cycle.

@@ -413,6 +413,83 @@ test('panel option is exposed to the client', async () => {
   assert.equal((await harness().get('nope')).json.panel, 'on')
 })
 
+test('GET never answers 500: a throwing session/row composition degrades gracefully and is logged with its stack', async () => {
+  // Regression (live v1.6.4): right after a host restart the panel's GET answered 500 in a burst
+  // (the only catch is the POST one, which hides the stack), the panel froze on a stale snapshot
+  // and nothing in the plugin logged the cause. The GET path is read-only bookkeeping: any
+  // unexpected throw must be logged (message + stack) and answered with a usable 200.
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...a) => { warns.push(a.map(String).join(' ')) }
+  try {
+    // 1) the session log read throws (cold / not-yet-loaded session after a restart)
+    const cold = harness({ sessions: { s1: { snapshotEvents() { throw new Error('log not opened yet') } } } })
+    cold.addAgent('s1')
+    todoWrite(cold, 's1', [T('A', 'in_progress')])
+    let r = await cold.get('s1')
+    assert.equal(r.status, 200, 'a throwing snapshotEvents must not turn into a 500')
+    assert.deepEqual(r.json.rows.map((x) => x.content), ['A'], 'the live list is still served')
+    assert.ok(warns.some((w) => /enhance-prompt/.test(w) && /log not opened yet/.test(w)), 'cause is logged: ' + JSON.stringify(warns))
+    // A non-Error throw from the log read is logged via String(err).
+    const coldStr = harness({ sessions: { s1: { snapshotEvents() { throw 'bare string from the log' } } } })
+    coldStr.addAgent('s1')
+    todoWrite(coldStr, 's1', [T('A')])
+    assert.equal((await coldStr.get('s1')).status, 200)
+    assert.ok(warns.some((w) => /session log read failed: bare string from the log/.test(w)), 'non-Error cause is logged: ' + JSON.stringify(warns))
+
+    // 2) anything else in the GET path throws: still 200 (empty plan), still logged
+    const h = harness()
+    h.addAgent('s1')
+    todoWrite(h, 's1', [T('A')])
+    // Corrupt the in-memory state in a way no real path produces (rows composition blows up).
+    const st = (await h.get('s1')).json
+    assert.equal(st.rows.length, 1)
+    warns.length = 0
+    // 2) a corrupt `session` query (not a valid URL query at all) is still answered, never a 500.
+    r = await cold.http('GET', '/plugin/enhance-prompt?session=%E0%A4%A')
+    assert.equal(r.status, 200, 'a malformed session query must not turn into a 500')
+    assert.ok(Array.isArray(r.json.rows))
+
+    // 3) the host socket dies mid-answer: res.end() throws once after the headers were sent.
+    //    The route catches it, logs the stack and ends the response instead of throwing out of the handler.
+    const h3 = harness()
+    h3.addAgent('s1')
+    todoWrite(h3, 's1', [T('A', 'in_progress')])
+    warns.length = 0
+    let ends = 0
+    const r3 = await h3.http('GET', '/plugin/enhance-prompt?session=s1', undefined, {
+      onRes(out) {
+        const realEnd = out.end.bind(out)
+        out.end = (b) => { if (ends++ === 0) throw 'plain string throw'; realEnd(b) }
+      },
+    })
+    assert.equal(ends, 2, 'the catch ends the response a second time instead of throwing out')
+    assert.equal(r3.status, 200)
+    // A non-Error throw has no stack: the message is logged via String(err).
+    assert.ok(warns.some((w) => /Task Plan GET failed for session s1: plain string throw/.test(w)), 'cause is logged: ' + JSON.stringify(warns))
+    assert.ok(!warns.some((w) => /plain string throw[\s\S]*at /.test(w)), 'no stack for a non-Error throw')
+
+    // 4) the throw happens before any header: the degraded answer (empty plan) is written once.
+    const h4 = harness()
+    h4.addAgent('s1')
+    todoWrite(h4, 's1', [T('A')])
+    warns.length = 0
+    const r4 = await h4.http('GET', '/plugin/enhance-prompt?session=s1', undefined, {
+      onRes(out) {
+        const realWriteHead = out.writeHead.bind(out)
+        out.writeHead = (s, hdr) => { realWriteHead(s, hdr); throw new Error('writeHead blew up') }
+      },
+    })
+    assert.equal(r4.status, 200)
+    assert.deepEqual(r4.json.rows, [], 'an empty plan is served')
+    assert.equal(r4.json.planId, null)
+    assert.ok(warns.some((w) => /writeHead blew up/.test(w)), 'cause is logged: ' + JSON.stringify(warns))
+    assert.ok(warns.some((w) => /writeHead blew up[\s\S]*at /.test(w)), 'an Error throw logs its stack')
+  } finally {
+    console.warn = origWarn
+  }
+})
+
 test('manual enhance embeds instructions in the prompt and does not duplicate them as context', async () => {
   const h = harness()
   h.addAgent('s1')

@@ -43,7 +43,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
 - **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
 - **🎨 Theme-aware** — every color uses DSH theme tokens (`--dsw-alias-*`); the plugin follows the applied light/dark theme with zero hardcoded colors
-- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom
+- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom (a 310px card whose header wraps, so every control stays reachable)
 - **📤 Export** — download the task log as **Markdown** or **JSON** (statuses, weights, estimates, dependencies, timestamps)
 - **🗑️ Safe clear** — the ⌫ button asks for confirmation before wiping the plan and stopping the agent
 
@@ -367,6 +367,8 @@ enhance-prompt/
 | ✨ asks to confirm about references | The editor's `@` chips become plain text when the enhanced prompt replaces the draft |
 | Panel stays on `PLAN` after an auto plan | Expected until the model first calls `todo_write`: it receives the instructions as dynamic context, but may choose not to track a trivial request |
 | Deep mode ignores the conversation | Check the host log for `deriveMessages()/snapshotEvents() unavailable`; the enhance response reports `context.messages` |
+| Panel frozen on a stale progress (e.g. `PLAN 0/6` while tasks are done) | The panel could not reach the Host. Open the browser console (F12): the plugin logs `[enhance-prompt] Task Plan poll failed: HTTP <status> <body>` / the rejection / `malformed body` on every failing poll and keeps the last state until the Host recovers; the host log carries the matching `[enhance-prompt] Task Plan GET failed …` with the stack |
+| Side panel's header buttons are cut off (older versions) | Fixed: the header wraps in the side layouts. On an older build, reset the position from the console: `localStorage.removeItem('dsh-enhance-prompt-task-layout')` and press F5 |
 | "LLM request timed out" | Model took >2 min — try Quick mode or a faster model |
 | Panel shows another session's plan | Shouldn't happen (strict isolation) — refresh the page |
 | Tasks lost after restart | Check `<profile>/enhance-prompt-state.json` exists and is writable |
