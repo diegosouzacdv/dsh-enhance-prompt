@@ -251,6 +251,137 @@ function defineTodoWriteShim(api) {
 
 export const inject = ['commands', 'llm', 'webServer', 'agents', 'workingDirectory']
 
+/**
+ * Mount the todo_write shim on the tools service of the scope `ctx` belongs to:
+ * register the shim in an AgentToolRegistry included in `ctx.tools`, then show it
+ * to every agent whose own preset layer does not already provide todo_write.
+ * Shared by the full root apply and the `shimOnly` agent-preset instance: the
+ * tools service only exists inside the preset scope, which is why a root plugin
+ * never sees it (the `enhance-prompt-shim-diag*.json` snapshots answer this).
+ * @param ctx - the Cordis scope to mount the shim on.
+ * @param stateFile - the plugin state file; its directory receives the snapshot.
+ * @param diagFile - snapshot file name (the preset instance writes its own file).
+ * @returns `{ diag, dispose }` - the live diagnostics and an unload function.
+ */
+function setupTodoShim(ctx, stateFile, diagFile) {
+  let toolsSvc = null
+  try { toolsSvc = ctx.tools || null } catch { toolsSvc = null }
+  let shimRegistry = null // the AgentToolRegistry once it is included
+  let todoShim = null     // the plugin's todo_write definition
+  const shimShownFor = new WeakSet() // agents currently showing the shim
+  const offs = []         // every include/listener removal captured here
+  // v1.8.1: why the todo_write shim is (not) active in this scope, persisted next to
+  // the state file so a silent no-registration is always answerable after a live test.
+  const shimDiag = {
+    peer: !!dshTools,
+    peerError: dshToolsError,
+    toolsService: toolsSvc ? 'present' : 'absent',
+    hasInclude: typeof toolsSvc?.include,
+    hasGet: typeof toolsSvc?.get,
+    registered: false, // set after the registration attempt below
+    shown: 0,
+    knownAgents: 0,
+  }
+  const warnShim = (err) => console.warn('[enhance-prompt] todo_write shim sync failed:', err?.message)
+  /**
+   * Show the shim to one agent unless its own preset already offers todo_write
+   * (which shadows inherited tools). Re-run on `agent/created` and at every
+   * `turn/start`, i.e. before the loop captures the turn's tools.
+   * @param agent - the agent to evaluate.
+   */
+  function syncTodoShim(agent) {
+    if (!agent) return
+    let current
+    try {
+      current = toolsSvc.get(TODO_WRITE_TOOL, agent)
+    } catch {
+      return // registry unavailable for this agent right now: keep the previous decision
+    }
+    if (current === todoShim) {
+      shimShownFor.add(agent)
+      shimDiag.shown++
+      return
+    }
+    if (current) {
+      // The preset provides its own tool: stay out of its way.
+      if (shimShownFor.has(agent)) {
+        shimRegistry.set(agent, [])
+        shimShownFor.delete(agent)
+        shimDiag.shown--
+      }
+      return
+    }
+    shimRegistry.set(agent, [TODO_WRITE_TOOL])
+    shimShownFor.add(agent)
+    shimDiag.shown++
+  }
+  if (dshTools && typeof toolsSvc?.include === 'function' && typeof toolsSvc?.get === 'function') {
+    try {
+      shimRegistry = new dshTools.AgentToolRegistry()
+      todoShim = defineTodoWriteShim(dshTools)
+      shimRegistry.register(todoShim)
+      const off = toolsSvc.include(shimRegistry)
+      if (typeof off === 'function') offs.push(off)
+    } catch (err) {
+      console.warn('[enhance-prompt] todo_write shim registration failed:', err?.message)
+      todoShim = null
+      shimRegistry = null
+    }
+  }
+  shimDiag.registered = !!shimRegistry
+  if (shimRegistry) {
+    // Agents that already exist when the scope loads, then every new one.
+    try {
+      const known = ctx.agents.list()
+      shimDiag.knownAgents = known.length
+      for (const agent of known) syncTodoShim(agent)
+    } catch (err) {
+      warnShim(err)
+    }
+    try {
+      const off = ctx.on('agent/created', (payload) => {
+        // Serial and awaited by the host: a throw here would fail agent creation.
+        try {
+          syncTodoShim(payload?.agent)
+        } catch (err) {
+          warnShim(err)
+        }
+      })
+      if (typeof off === 'function') offs.push(off)
+    } catch (err) {
+      console.warn('[enhance-prompt] agent/created listener failed:', err?.message)
+    }
+    try {
+      const off = ctx.on('session/event', (session, event) => {
+        // The shim instance owns the turn/start re-sync: the loop captures the
+        // turn's tools right after this event (preset switches, new sessions).
+        if (event?.type !== 'turn/start') return
+        try {
+          syncTodoShim(ctx.agents.get(session?.id))
+        } catch (err) {
+          warnShim(err)
+        }
+      })
+      if (typeof off === 'function') offs.push(off)
+    } catch (err) {
+      console.warn('[enhance-prompt] turn/start listener failed:', err?.message)
+    }
+  }
+  try {
+    fs.writeFileSync(path.join(path.dirname(stateFile), diagFile), JSON.stringify(shimDiag))
+  } catch (err) {
+    console.warn('[enhance-prompt] shim diagnostics write failed:', err?.message)
+  }
+  return {
+    diag: shimDiag,
+    dispose() {
+      for (const off of offs) {
+        try { off() } catch { /* already gone */ }
+      }
+    },
+  }
+}
+
 // --- Production limits ---
 const MAX_PROMPT_LENGTH = 10000       // Max chars for input prompt
 const MAX_BODY_SIZE = 100 * 1024      // Max HTTP body size (100 KB)
@@ -270,7 +401,26 @@ const LOCK_WAIT_MS = 10               // ...wait between attempts
 const LOCK_STALE_MS = 5000            // ...a lock older than this is abandoned (dead process)
 let lastRequestTime = 0               // Rate limiter state (time of the last SUCCESSFUL manual enhancement)
 
+/** The profile state file path (env-driven; null only on a broken platform). */
+function resolveStateFile() {
+  try {
+    const profileDir = process.env.DSH_PROFILE_DIR
+      || path.join(os.homedir(), '.dsh', 'profiles', process.env.DSH_PROFILE || 'desktop')
+    return path.join(profileDir, 'enhance-prompt-state.json')
+  /* node:coverage ignore next */ // unreachable defensive guard: path.join/os.homedir do not throw on supported platforms
+  } catch { return null }
+}
+
 export function apply(ctx, config) {
+  if (config?.shimOnly === true) {
+    // Agent-preset instance (v1.8.1): the tools service only exists inside the
+    // preset scope, so this instance mounts just the todo_write shim there and
+    // skips every command, route and listener of the full plugin. The full root
+    // instance keeps the panel, the enhancement and /enhance; both share the
+    // state file and the session log as the source of truth.
+    const handle = setupTodoShim(ctx, resolveStateFile(), 'enhance-prompt-shim-diag-preset.json')
+    return handle.dispose
+  }
   // Capture service references at activation time (context is active here).
   // HTTP request handlers run outside the active Cordis context,
   // so we must use these captured references instead of ctx.xxx at request time.
@@ -317,13 +467,7 @@ export function apply(ctx, config) {
 
   // --- Durable persistence: Task Plans survive app restarts ---
   const STATE_VERSION = 1
-  let stateFile = null
-  try {
-    const profileDir = process.env.DSH_PROFILE_DIR
-      || path.join(os.homedir(), '.dsh', 'profiles', process.env.DSH_PROFILE || 'desktop')
-    stateFile = path.join(profileDir, 'enhance-prompt-state.json')
-  /* node:coverage ignore next */ // unreachable defensive guard: path.join/os.homedir do not throw on supported platforms
-  } catch { stateFile = null }
+  const stateFile = resolveStateFile()
 
   let saveTimer = null
   // Ids this instance dropped on purpose (panel clear, pruning, eviction): never re-imported from the shared file.
@@ -587,109 +731,12 @@ export function apply(ctx, config) {
   let disposeErrorListener = () => {}
   let disposeSubagentListener = () => {}
   let disposeContext = () => {}
-  let disposeTodoShim = () => {} // v1.8.0: the todo_write registry included in ctx.tools
-  let disposeAgentCreated = () => {} // v1.8.0: the agent/created listener that shows the shim per agent
-
-  // --- v1.8.0: todo_write for presets that mount no dsh-tool-todo -------------------
-  // The shim lives in an `AgentToolRegistry` included once in `ctx.tools`: agents
-  // inherit it (so their tool restrictions still apply) but see it only after
-  // `set(agent, ['todo_write'])`. A tool the agent's own preset layer offers
-  // shadows an inherited one, so the shim never collides with dsh-tool-todo:
-  // it is shown only where `ctx.tools.get('todo_write', agent)` answers nothing.
-  let toolsSvc = null
-  try { toolsSvc = ctx.tools || null } catch { toolsSvc = null }
-  let shimRegistry = null // the AgentToolRegistry once it is included
-  let todoShim = null     // the plugin's todo_write definition
-  const shimShownFor = new WeakSet() // agents currently showing the shim
-  // v1.8.1: why the todo_write shim is (not) active in this process, persisted next to
-  // the state file so a silent no-registration is always answerable after a live test.
-  const shimDiag = {
-    peer: !!dshTools,
-    peerError: dshToolsError,
-    toolsService: toolsSvc ? 'present' : 'absent',
-    hasInclude: typeof toolsSvc?.include,
-    hasGet: typeof toolsSvc?.get,
-    registered: false, // set after the registration attempt below
-    shown: 0,
-    knownAgents: 0,
-  }
-  const warnShim = (err) => console.warn('[enhance-prompt] todo_write shim sync failed:', err?.message)
-  if (dshTools && typeof toolsSvc?.include === 'function' && typeof toolsSvc?.get === 'function') {
-    try {
-      shimRegistry = new dshTools.AgentToolRegistry()
-      todoShim = defineTodoWriteShim(dshTools)
-      shimRegistry.register(todoShim)
-      disposeTodoShim = toolsSvc.include(shimRegistry)
-    } catch (err) {
-      console.warn('[enhance-prompt] todo_write shim registration failed:', err?.message)
-      todoShim = null
-      shimRegistry = null
-    }
-  }
-  shimDiag.registered = !!shimRegistry
-
-  /**
-   * Show the shim to one agent unless its own preset already offers todo_write
-   * (which shadows inherited tools). Re-run on `agent/created` and at every
-   * `turn/start`, i.e. before the loop captures the turn's tools.
-   * @param agent - the agent to evaluate.
-   */
-  function syncTodoShim(agent) {
-    // Registration guarantees shimRegistry/todoShim; every call site checks shimRegistry.
-    if (!agent) return
-    let current
-    try {
-      current = toolsSvc.get(TODO_WRITE_TOOL, agent)
-    } catch {
-      return // registry unavailable for this agent right now: keep the previous decision
-    }
-    if (current === todoShim) {
-      shimShownFor.add(agent)
-      shimDiag.shown++
-      return
-    }
-    if (current) {
-      // The preset provides its own tool: stay out of its way.
-      if (shimShownFor.has(agent)) {
-        shimRegistry.set(agent, [])
-        shimShownFor.delete(agent)
-        shimDiag.shown--
-      }
-      return
-    }
-    shimRegistry.set(agent, [TODO_WRITE_TOOL])
-    shimShownFor.add(agent)
-    shimDiag.shown++
-  }
-
-  if (shimRegistry) {
-    // Agents that already exist when the plugin loads, then every new agent.
-    try {
-      const known = agents.list()
-      shimDiag.knownAgents = known.length
-      for (const agent of known) syncTodoShim(agent)
-    } catch (err) {
-      warnShim(err)
-    }
-    try {
-      const off = ctx.on('agent/created', (payload) => {
-        // Serial and awaited by the host: a throw here would fail agent creation.
-        try {
-          syncTodoShim(payload?.agent)
-        } catch (err) {
-          warnShim(err)
-        }
-      })
-      if (typeof off === 'function') disposeAgentCreated = off
-    } catch (err) {
-      console.warn('[enhance-prompt] agent/created listener failed:', err?.message)
-    }
-  }
-  try {
-    fs.writeFileSync(path.join(path.dirname(stateFile), 'enhance-prompt-shim-diag.json'), JSON.stringify(shimDiag))
-  } catch (err) {
-    console.warn('[enhance-prompt] shim diagnostics write failed:', err?.message)
-  }
+  // --- v1.8.0/v1.8.1: todo_write for presets that mount no dsh-tool-todo ------------
+  // The shim mounts through setupTodoShim(): on the root scope when it exposes
+  // ctx.tools (rare), and through the `shimOnly` instance inside each agent preset
+  // scope, which is where the tools service actually lives (the diagnostics files
+  // answer which one happened).
+  const shimHandle = setupTodoShim(ctx, stateFile, 'enhance-prompt-shim-diag.json')
 
   // --- v1.8.0: the plan under a `complete` persona ------------------------------------
   // A system/message with `source.complete === true` makes the persona the model's
@@ -1181,13 +1228,6 @@ export function apply(ctx, config) {
         if (!event) return
         const sid = session?.id
         if (!sid) return
-
-        // v1.8.0) the turn's first step captures its tools right after this
-        // event: re-evaluate the todo_write shim (a preset switch on a blank session)
-        if (event.type === 'turn/start') {
-          if (shimRegistry) syncTodoShim(agents.get(sid))
-          return
-        }
 
         // v1.8.0) a complete persona drops every prompt context: track the mode
         // and hand a pending plan to the model by inbox
@@ -1808,8 +1848,7 @@ export function apply(ctx, config) {
     disposeErrorListener()
     disposeSubagentListener()
     disposeContext()
-    disposeTodoShim()
-    disposeAgentCreated()
+    shimHandle.dispose()
     completePrompts.clear()
     promptModeChecked.clear()
     injectedPlans.clear()
