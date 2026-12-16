@@ -1030,3 +1030,44 @@ test('[v1.8.0] without ctx.tools (older host) the plugin loads and tracks commit
   todoWrite(h, 's1', [T('x', 'in_progress')])
   assert.deepEqual((await h.get('s1')).json.rows.map((r) => [r.content, r.status]), [['x', 'in_progress']])
 })
+
+test('[v1.8.1] apply writes shim diagnostics next to the state file: peer, service, registration, reach', () => {
+  const h = harness()
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag.json'), 'utf8'))
+  // The test run resolves the DSH tool peer through test/shims/register.mjs.
+  assert.equal(diag.peer, true)
+  assert.equal(diag.peerError, null)
+  assert.equal(diag.toolsService, 'present')
+  assert.equal(diag.hasInclude, 'function')
+  assert.equal(diag.hasGet, 'function')
+  assert.equal(diag.registered, true)
+  // Apply-time snapshot: no sessions exist at boot, so nothing is shown yet.
+  assert.equal(diag.knownAgents, 0)
+  assert.equal(diag.shown, 0)
+})
+
+test('[v1.8.1] without ctx.tools the diagnostics record the shim as off and the reason is visible', () => {
+  const h = harness({ tools: false })
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag.json'), 'utf8'))
+  assert.equal(diag.peer, true, 'the peer itself resolved')
+  assert.equal(diag.toolsService, 'absent')
+  assert.equal(diag.hasInclude, 'undefined')
+  assert.equal(diag.hasGet, 'undefined')
+  assert.equal(diag.registered, false)
+  assert.equal(diag.shown, 0)
+  assert.equal(diag.knownAgents, 0)
+})
+
+test('[v1.8.1] an unwritable profile dir only warns about the diagnostics file', () => {
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...a) => { warns.push(a.map(String).join(' ')) }
+  try {
+    const missing = path.join(os.tmpdir(), 'ep-diag-' + process.pid + '-does-not-exist')
+    const h = harness({ profile: path.join(missing, 'nested') })
+    h.dispose()
+    assert.ok(warns.some((w) => /shim diagnostics write failed/.test(w)), 'cause is logged: ' + JSON.stringify(warns))
+  } finally {
+    console.warn = origWarn
+  }
+})
