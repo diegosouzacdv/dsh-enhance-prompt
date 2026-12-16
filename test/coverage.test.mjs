@@ -1168,11 +1168,12 @@ test('[v1.8.1] shimOnly turn/start re-sync degrades without an agents service', 
   process.env.DSH_PROFILE_DIR = profileDir
   const listeners = new Map()
   const ctx = {
-    tools: { include: () => () => {}, get: () => undefined },
+    tools: { include: () => undefined, get: () => undefined }, // a host include may return no disposer
     on(name, fn) {
       (listeners.get(name) || listeners.set(name, []).get(name)).push(fn)
       return () => {}
     },
+    inject(deps, cb) { cb(ctx) }, // a host may return no disposer from ctx.inject
     // no `agents` service: the shim instance must degrade instead of throwing
   }
   const dispose = apply(ctx, { shimOnly: true })
@@ -1180,4 +1181,19 @@ test('[v1.8.1] shimOnly turn/start re-sync degrades without an agents service', 
     for (const fn of listeners.get('session/event') || []) fn({ id: 's9' }, { type: 'turn/start', turn: 1 })
   }, 'the turn/start re-sync survives a missing agents service')
   dispose()
+})
+
+test('[v1.8.1] shimOnly disposal survives a ctx.inject disposer that throws', () => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-shimonly-'))
+  process.env.DSH_PROFILE_DIR = profileDir
+  const ctx = {
+    tools: { include: () => () => {}, get: () => undefined },
+    on: () => () => {},
+    inject(deps, cb) {
+      cb(ctx)
+      return () => { throw new Error('scope already gone') } // the cancel wait itself may fail
+    },
+  }
+  const dispose = apply(ctx, { shimOnly: true })
+  assert.doesNotThrow(dispose, 'a throwing cancel wait must not break the plugin dispose')
 })
