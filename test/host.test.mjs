@@ -125,6 +125,8 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     includedRegistries, presetTools, injected, appends, listenerCount,
     getContext: () => contextProvider,
     runCommand: (input, signal) => commandHandler({ agent: agentsById.get('s1'), rawInput: input }, signal),
+    hasCommand: () => commandHandler !== null,
+    hasRoute: () => handler !== null,
   }
 }
 
@@ -1070,4 +1072,32 @@ test('[v1.8.1] an unwritable profile dir only warns about the diagnostics file',
   } finally {
     console.warn = origWarn
   }
+})
+
+test('[v1.8.1] shimOnly preset instance mounts only the todo_write shim: no commands, route or listeners', () => {
+  const h = harness({ config: { shimOnly: true } })
+  assert.equal(h.hasCommand(), false, 'no /enhance command from the shim instance')
+  assert.equal(h.hasRoute(), false, 'no web route from the shim instance')
+  assert.equal(h.listenerCount('session/event'), 1, 'only the shim turn/start listener')
+  assert.equal(h.includedRegistries.length, 1, 'the shim registry is included in ctx.tools')
+  const agent = h.addAgent('s1')
+  h.emit('agent/created', { agent, source: 'startup' })
+  assert.equal(shimOf(h).get('todo_write', agent)?.name, 'todo_write', 'the new agent sees the shim')
+  h.sessionEvent('s1', 'turn/start', { turn: 1 }) // the shim instance owns this re-sync now
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag-preset.json'), 'utf8'))
+  assert.equal(diag.peer, true)
+  assert.equal(diag.toolsService, 'present')
+  assert.equal(diag.registered, true)
+  h.dispose()
+  assert.equal(h.includedRegistries.length, 0, 'dispose removes the registry from ctx.tools')
+  assert.equal(h.listenerCount('session/event'), 0, 'dispose removes the shim listener too')
+})
+
+test('[v1.8.1] shimOnly without ctx.tools still loads and records the diagnostics', () => {
+  const h = harness({ config: { shimOnly: true }, tools: false })
+  assert.equal(h.includedRegistries.length, 0, 'nothing to include')
+  const diag = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-shim-diag-preset.json'), 'utf8'))
+  assert.equal(diag.toolsService, 'absent')
+  assert.equal(diag.registered, false)
+  h.dispose() // disposing with nothing mounted must not throw
 })

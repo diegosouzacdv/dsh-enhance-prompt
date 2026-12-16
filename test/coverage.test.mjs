@@ -1162,3 +1162,22 @@ test('[v1.8.0] a single-task plan is announced in the singular', async () => {
   assert.match(h.injected[0][1].source.summary, /1 task to track/)
   assert.doesNotMatch(h.injected[0][1].source.summary, /tasks/)
 })
+
+test('[v1.8.1] shimOnly turn/start re-sync degrades without an agents service', () => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-shimonly-'))
+  process.env.DSH_PROFILE_DIR = profileDir
+  const listeners = new Map()
+  const ctx = {
+    tools: { include: () => () => {}, get: () => undefined },
+    on(name, fn) {
+      (listeners.get(name) || listeners.set(name, []).get(name)).push(fn)
+      return () => {}
+    },
+    // no `agents` service: the shim instance must degrade instead of throwing
+  }
+  const dispose = apply(ctx, { shimOnly: true })
+  assert.doesNotThrow(() => {
+    for (const fn of listeners.get('session/event') || []) fn({ id: 's9' }, { type: 'turn/start', turn: 1 })
+  }, 'the turn/start re-sync survives a missing agents service')
+  dispose()
+})
