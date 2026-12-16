@@ -300,6 +300,29 @@ test('panel: layouts cycle through all five positions; floating layouts portal t
   byLabel(bad.app.tree, 'layout').props.onClick(evt())
 })
 
+test('panel: side layouts wrap the header so no control is clipped by the fixed 310px panel', async () => {
+  // Regression (live v1.6.4 check, item g): in the four floating layouts the panel is
+  // position:fixed, 310px wide and overflow:hidden, but the header was a nowrap flex row
+  // holding the title, LIVE/PLAN, toggle, progress bar, counters and 5 buttons, every one
+  // flexShrink:0. The trailing controls (layout, clear, MD, {}, close) were cut off and
+  // the user lost the only way back to the bottom layout. The header must wrap.
+  const header = (tree) => findAll(tree, (n) => n.props.style?.cursor === 'pointer' && n.props.onClick && !n.props['aria-label'])[0]
+  for (const layout of ['right-bottom', 'right-top', 'left-top', 'left-bottom']) {
+    const { app } = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': layout } })
+    assert.ok(app.tree, layout)
+    const h = header(app.tree)
+    assert.ok(h, 'header found in ' + layout)
+    assert.equal(h.props.style.flexWrap, 'wrap', layout + ': header must wrap its controls')
+    // Every header control is still rendered and reachable (nothing dropped to save space).
+    for (const label of ['toggle', 'layout', 'clear', 'export-md', 'export-json', 'close']) {
+      assert.ok(byLabel(app.tree, label), layout + ': control ' + label + ' is present')
+    }
+    // The bottom layout keeps its single-row header (it spans the composer card).
+  }
+  const bottom = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'bottom' } })
+  assert.equal(header(bottom.app.tree).props.style.flexWrap, 'nowrap')
+})
+
 test('panel: expand / collapse, dismiss by revision, panel option off, hover handlers', async () => {
   const { app } = await panelWith(planState({ mode: 'quick' }))
   assert.equal(findAll(app.tree, (n) => n.props.style?.overflowY === 'auto').length, 0, 'quick + bottom starts collapsed')

@@ -431,8 +431,12 @@ window.__ModuleLoader__.load({
 
           var panel = h('div', { style: panelStyle },
             // Header
+            // Side layouts are a fixed 310px-wide, overflow:hidden card: a nowrap row
+            // would clip the trailing controls (layout, clear, exports, close) and leave
+            // no way back to the bottom layout. There the header wraps; the bottom layout
+            // spans the composer card and stays on one row.
             h('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 9, padding: '10px 14px', cursor: 'pointer', flexShrink: 0 },
+              style: { display: 'flex', alignItems: 'center', flexWrap: isSide ? 'wrap' : 'nowrap', rowGap: isSide ? 6 : 0, gap: 9, padding: '10px 14px', cursor: 'pointer', flexShrink: 0 },
               onClick: function() { setExpandedOverride(!expanded); },
             },
               h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'var(--dsw-alias-state-warn-primary)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent))', flexShrink: 0 } },
