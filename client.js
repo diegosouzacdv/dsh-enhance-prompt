@@ -191,9 +191,19 @@ window.__ModuleLoader__.load({
               fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || '') + since, {
                 headers: { 'Accept': 'application/json' },
               })
-                .then(function(r) { return r.text(); })
+                .then(function(r) {
+                  // An error status is NOT an empty plan: report it and keep the last state
+                  // (a silent failure once froze the live panel on a stale snapshot).
+                  if (r.ok === false || (r.status && r.status >= 400)) {
+                    return r.text().then(function(t) {
+                      console.warn('[enhance-prompt] Task Plan poll failed: HTTP ' + r.status + ' ' + String(t || '').slice(0, 300));
+                      return null;
+                    });
+                  }
+                  return r.text();
+                })
                 .then(function(t) {
-                  if (stopped) return;
+                  if (stopped || t === null) return;
                   try {
                     var data = JSON.parse(t);
                     if (!data || data.unchanged) return;
@@ -212,9 +222,14 @@ window.__ModuleLoader__.load({
                       stampRef.current = null;
                       setState(null);
                     }
-                  } catch (e) { /* ignore malformed */ }
+                  } catch (e) {
+                    console.warn('[enhance-prompt] Task Plan poll returned a malformed body: ' + String(t || '').slice(0, 120));
+                  }
                 })
-                .catch(function() { /* keep last state */ });
+                .catch(function(err) {
+                  // keep the last state — but never silently, so a broken route is visible
+                  console.warn('[enhance-prompt] Task Plan poll failed: ' + (err && err.message ? err.message : String(err)));
+                });
             }
             poll();
             var id = setInterval(poll, 1500);
