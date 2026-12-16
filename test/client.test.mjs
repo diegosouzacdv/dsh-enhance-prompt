@@ -125,6 +125,7 @@ function env(opts = {}) {
   }
   const win = {
     location: { pathname: opts.pathname ?? '/', hash: opts.hash ?? '' },
+    innerWidth: opts.innerWidth ?? 1920, innerHeight: opts.innerHeight ?? 1080,
     addEventListener(t, fn) { (handlers[t] ||= []).push(fn); e.listenerLog.push(['add', t]) },
     removeEventListener(t, fn) { handlers[t] = (handlers[t] || []).filter((f) => f !== fn); e.listenerLog.push(['remove', t]) },
     dispatchEvent(ev) { if (opts.dispatchThrows) throw new Error('no dispatch'); (handlers[ev.type] || []).slice().forEach((f) => f(ev)) },
@@ -154,10 +155,13 @@ function env(opts = {}) {
     dispatchEvent: (ev) => { (docHandlers[ev.type] || []).slice().forEach((f) => f(ev)) },
   }
   const docHandlers = {}
+  e.win = win
   const localStorage = {
-    getItem: (k) => { if (opts.lsThrows) throw new Error('ls'); return ls.has(k) ? ls.get(k) : null },
-    setItem: (k, v) => { if (opts.lsThrows) throw new Error('ls'); ls.set(k, v) },
+    // lsThrows can be flipped at runtime (e.lsThrows) to make the storage fail mid-scenario
+    getItem: (k) => { if (opts.lsThrows || e.lsThrows) throw new Error('ls'); return ls.has(k) ? ls.get(k) : null },
+    setItem: (k, v) => { if (opts.lsThrows || e.lsThrows) throw new Error('ls'); ls.set(k, v) },
   }
+  e.lsThrows = !!opts.lsThrows
   const fetch = (url, o) => {
     e.fetchCalls.push({ url, ...o })
     const r = e.fetchHandler(url, o)
@@ -374,6 +378,133 @@ test('panel: side layouts wrap the header so no control is clipped by the fixed 
   const bottom = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'bottom' } })
   assert.equal(header(bottom.app.tree).props.style.flexWrap, 'nowrap')
   assert.equal(header(bottom.app.tree).props.style.justifyContent, 'flex-start', 'bottom: single row, title stays left')
+})
+
+test('panel: side panels are resizable (corner + edges), clamped, persisted in one shared size, and reset on double-click', async () => {
+  // Feature: the four floating layouts let the user drag the corner (both axes) or the
+  // left/right edges (width) and the bottom edge (height). One size is shared by the four
+  // side layouts and persisted in localStorage; the anchors stay in the corners so the
+  // panel only ever grows inward. A double-click on a handle restores the default size.
+  const SIZE_KEY = 'dsh-enhance-prompt-task-size'
+  const panel = (tree) => findAll(tree, (n) => n.props.style?.position === 'fixed')[0]
+  const handle = (tree, label) => byLabel(tree, label)
+  // a real DOM event has both stopPropagation and preventDefault (the "with methods" branch)
+  const ptr = (x, y) => ({ clientX: x, clientY: y, preventDefault() {}, stopPropagation() {}, button: 0 })
+  const drag = async (e, app, label, from, to) => {
+    handle(app.tree, label).props.onPointerDown(ptr(from[0], from[1])); await settle()
+    e.docDispatch({ type: 'pointermove', ...ptr(to[0], to[1]) }); await settle()
+    e.docDispatch({ type: 'pointerup', ...ptr(to[0], to[1]) }); await settle()
+  }
+  const { e, app } = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'right-bottom' } })
+  const p0 = panel(app.tree)
+  assert.equal(p0.props.style.width, 310, 'default width')
+  // right-bottom: anchored right+bottom, so the moving edges are left + top; the corner sits top-left.
+  assert.ok(handle(app.tree, 'resize-corner') && handle(app.tree, 'resize-edge-v') && handle(app.tree, 'resize-edge-h'), 'corner + two free-edge handles')
+  assert.equal(handle(app.tree, 'resize-corner').props.style.left, 0); assert.equal(handle(app.tree, 'resize-corner').props.style.top, 0), 'corner on the free corner (top-left for right-bottom)'
+  assert.equal(handle(app.tree, 'resize-edge-v').props.style.left, 0, 'free vertical edge = left')
+  assert.equal(handle(app.tree, 'resize-edge-h').props.style.top, 0, 'free horizontal edge = top')
+  assert.equal(e.ls.get(SIZE_KEY), undefined, 'nothing saved before a drag')
+
+  // Corner drag on the bottom-right anchor: the panel grows inward (pointer moves up-left):
+  // 100px left = +100 width; 150px up = +150 height (the bottom anchor stays, the top rises).
+  // Default height in a 1920x1080 viewport: min(64vh, 560px) = 560.
+  await drag(e, app, 'resize-corner', [400, 700], [300, 550])
+  assert.equal(panel(app.tree).props.style.width, 410, 'width grows by the leftward travel')
+  assert.equal(panel(app.tree).props.style.maxHeight, 710, 'height grows by the upward travel')
+  assert.equal(JSON.parse(e.ls.get(SIZE_KEY)).width, 410, 'width persisted')
+  assert.equal(JSON.parse(e.ls.get(SIZE_KEY)).height, 710, 'height persisted')
+  // The anchors did not move.
+  assert.equal(panel(app.tree).props.style.right, 14); assert.equal(panel(app.tree).props.style.bottom, 14)
+
+  // the left edge moving right shrinks a right-anchored panel
+  await drag(e, app, 'resize-edge-v', [300, 400], [320, 400])
+  assert.equal(panel(app.tree).props.style.width, 390); assert.equal(panel(app.tree).props.style.maxHeight, 710)
+  // the top edge moving down shrinks a bottom-anchored panel; height only
+  await drag(e, app, 'resize-edge-h', [400, 550], [400, 580])
+  assert.equal(panel(app.tree).props.style.maxHeight, 680); assert.equal(panel(app.tree).props.style.width, 390)
+
+  // Clamps: too small is floored, too big is capped by the viewport (vw-28 / vh-70).
+  e.win.innerWidth = 1200; e.win.innerHeight = 800
+  // pointer moves right/down (inward on the bottom-right anchor) past the minimums -> floored
+  await drag(e, app, 'resize-corner', [300, 520], [1400, 1200])
+  assert.equal(panel(app.tree).props.style.width, 220, 'min width floor')
+  assert.equal(panel(app.tree).props.style.maxHeight, 160, 'min height floor')
+  // pointer moves far up-left past the viewport caps -> capped (vw-28 / vh-70)
+  await drag(e, app, 'resize-corner', [900, 780], [-500, -400])
+  assert.equal(panel(app.tree).props.style.width, 1172, 'max width = vw - 28')
+  assert.equal(panel(app.tree).props.style.maxHeight, 730, 'max height = vh - 70')
+
+  // Double-click on a handle restores the default size (and persists it).
+  { let stopped = 0; handle(app.tree, 'resize-corner').props.onDoubleClick({ stopPropagation() { stopped++ } }); assert.equal(stopped, 1, 'double-click stops propagation (keeps the header toggle quiet)'); await settle() }
+  assert.equal(panel(app.tree).props.style.width, 310); assert.equal(panel(app.tree).props.style.maxHeight, 'min(64vh, 560px)')
+  assert.equal(JSON.parse(e.ls.get(SIZE_KEY)), null, 'reset clears the saved size')
+
+  // The saved size is restored on a fresh mount, in every side layout; bottom has no handles and ignores it.
+  await drag(e, app, 'resize-edge-v', [800, 400], [780, 400])
+  assert.equal(JSON.parse(e.ls.get(SIZE_KEY)).width, 330)
+  // left-top: anchored left+top, so the corner is bottom-right and the free edges are right + bottom
+  const lt = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-top' } })
+  assert.equal(handle(lt.app.tree, 'resize-corner').props.style.right, 0); assert.equal(handle(lt.app.tree, 'resize-corner').props.style.bottom, 0)
+  assert.equal(handle(lt.app.tree, 'resize-edge-v').props.style.right, 0); assert.equal(handle(lt.app.tree, 'resize-edge-h').props.style.bottom, 0)
+  await drag(lt.e, lt.app, 'resize-edge-v', [400, 400], [420, 400])
+  assert.equal(panel(lt.app.tree).props.style.width, 330, 'left-anchored: right edge moving right grows')
+  for (const layout of ['right-top', 'left-top', 'left-bottom']) {
+    const x = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': layout, [SIZE_KEY]: '{"width":420,"height":333}' } })
+    assert.equal(panel(x.app.tree).props.style.width, 420, layout + ': width restored')
+    assert.equal(panel(x.app.tree).props.style.maxHeight, 333, layout + ': height restored')
+    assert.ok(handle(x.app.tree, 'resize-corner'), layout + ': handle present')
+  }
+  const bottom = await panelWith(planState(), { ls: { [SIZE_KEY]: '{"width":420,"height":333}' } })
+  assert.equal(handle(bottom.app.tree, 'resize-corner'), undefined, 'bottom layout has no resize handles')
+  assert.equal(panel(bottom.app.tree), undefined, 'bottom is not fixed')
+  // A corrupt saved size falls back to the default; storage failures never break the drag.
+  const corrupt = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-top', [SIZE_KEY]: '{"width":"wide"}' } })
+  assert.equal(panel(corrupt.app.tree).props.style.width, 310, 'corrupt size -> default')
+  const throwing = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-top' }, lsThrows: true })
+  // with a throwing storage the saved layout is unreadable too -> the default bottom layout, still rendered
+  assert.equal(handle(throwing.app.tree, 'resize-corner'), undefined, 'storage throwing -> default bottom layout, no crash')
+  assert.ok(findAll(throwing.app.tree, (n) => n.props.style?.cursor === 'pointer' && n.props.onClick).length > 0, 'panel still renders')
+
+  // Guards: a diagonal move on the horizontal edge never leaks into the width (and vice-versa),
+  // a pointermove with no drag is ignored, a non-numeric viewport falls back to 1920x1080, and
+  // a storage that throws on write (the layout read still works) never breaks the drag.
+  const g = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'right-top' } })
+  assert.equal(handle(g.app.tree, 'resize-corner').props.style.left, 0); assert.equal(handle(g.app.tree, 'resize-corner').props.style.bottom, 0, 'right-top: corner bottom-left')
+  assert.equal(handle(g.app.tree, 'resize-edge-h').props.style.bottom, 0, 'right-top: free horizontal edge = bottom')
+  g.e.docDispatch({ type: 'pointermove', clientX: 999, clientY: 999 }); await settle()
+  assert.equal(panel(g.app.tree).props.style.width, 310, 'pointermove without a drag is ignored')
+  await drag(g.e, g.app, 'resize-edge-h', [400, 300], [380, 340])
+  assert.equal(panel(g.app.tree).props.style.maxHeight, 600, 'top-anchored: bottom edge moving down grows (+40)')
+  assert.equal(panel(g.app.tree).props.style.width, 310, 'horizontal edge never changes the width')
+  await drag(g.e, g.app, 'resize-edge-v', [300, 400], [260, 440])
+  assert.equal(panel(g.app.tree).props.style.width, 350, 'vertical edge: right-anchored, leftward travel grows (+40)')
+  assert.equal(panel(g.app.tree).props.style.maxHeight, 600, 'vertical edge never changes the height')
+  // non-numeric viewport -> fallback 1920x1080, so the caps stay sane
+  g.e.win.innerWidth = undefined; g.e.win.innerHeight = undefined
+  // right-top: anchored top-right -> the panel grows leftward and downward
+  await drag(g.e, g.app, 'resize-corner', [100, 100], [-5000, 5000])
+  assert.equal(panel(g.app.tree).props.style.width, 1920 - 28, 'fallback viewport caps the width')
+  assert.equal(panel(g.app.tree).props.style.maxHeight, 1080 - 70, 'fallback viewport caps the height')
+  // a zero-sized viewport is as unusable as a non-numeric one (falsy -> fallback)
+  g.e.win.innerWidth = 0; g.e.win.innerHeight = 0
+  handle(g.app.tree, 'resize-corner').props.onPointerDown({ clientX: 0, clientY: 0 }); await settle()
+  assert.equal(JSON.parse(g.e.ls.get(SIZE_KEY)).width, 1920 - 28, 'zero viewport falls back before the drag even starts')
+  g.e.docDispatch({ type: 'pointerup', clientX: 0, clientY: 0 }); await settle()
+  // a viewport smaller than the minimums keeps the minimums (the max never drops below them)
+  g.e.win.innerWidth = 100; g.e.win.innerHeight = 100
+  await drag(g.e, g.app, 'resize-corner', [0, 0], [-4000, 4000])
+  assert.equal(panel(g.app.tree).props.style.width, 220, 'tiny viewport: max width floors at the minimum')
+  assert.equal(panel(g.app.tree).props.style.maxHeight, 160, 'tiny viewport: max height floors at the minimum')
+  // the events need no stopPropagation, and a storage that throws on write still lets the drag run
+  const w = await panelWith(planState(), { ls: { 'dsh-enhance-prompt-task-layout': 'left-bottom' } })
+  assert.equal(handle(w.app.tree, 'resize-corner').props.style.right, 0); assert.equal(handle(w.app.tree, 'resize-corner').props.style.top, 0, 'left-bottom: corner top-right')
+  handle(w.app.tree, 'resize-corner').props.onPointerDown({ clientX: 10, clientY: 10 }); await settle()
+  w.e.docDispatch({ type: 'pointermove', clientX: 30, clientY: 50 }); await settle()
+  assert.equal(panel(w.app.tree).props.style.width, 330); assert.equal(panel(w.app.tree).props.style.maxHeight, 520, 'left-bottom: rightward/downward travel grows')
+  w.e.lsThrows = true
+  w.e.docDispatch({ type: 'pointerup', clientX: 30, clientY: 50 }); await settle()
+  handle(w.app.tree, 'resize-corner').props.onDoubleClick({}); await settle()
+  assert.equal(panel(w.app.tree).props.style.width, 310, 'reset still applies when the storage throws')
 })
 
 test('panel: expand / collapse, dismiss by revision, panel option off, hover handlers', async () => {

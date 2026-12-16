@@ -122,6 +122,37 @@ window.__ModuleLoader__.load({
           try { localStorage.setItem(LAYOUT_KEY, l); } catch (e) { /* ignore */ }
         }
 
+        // ---------- Resizable side panels (one size shared by the four floating layouts) ----------
+        var SIZE_KEY = 'dsh-enhance-prompt-task-size';
+        var DEFAULT_SIZE = { width: 310, height: null }; // height null = the default max-height (viewport-based)
+        var MIN_WIDTH = 220, MIN_HEIGHT = 160;
+        var EDGE = 14;            // anchor distance from the viewport edge (see panelStyle)
+        var TOP_GAP = 56;         // the top layouts sit below the host's top bar
+        // Keep the panel on screen whatever the pointer does: never narrower/shorter than the
+        // minimums, never past the viewport minus the anchors.
+        function clampSize(w, h) {
+          var vw = (typeof window.innerWidth === 'number' && window.innerWidth) || 1920
+          var vh = (typeof window.innerHeight === 'number' && window.innerHeight) || 1080
+          var maxW = Math.max(MIN_WIDTH, vw - 2 * EDGE)
+          var maxH = Math.max(MIN_HEIGHT, vh - EDGE - TOP_GAP)
+          return {
+            width: Math.min(maxW, Math.max(MIN_WIDTH, Math.round(w))),
+            height: Math.min(maxH, Math.max(MIN_HEIGHT, Math.round(h))),
+          }
+        }
+        function getSize() {
+          try {
+            var raw = localStorage.getItem(SIZE_KEY)
+            if (!raw) return null
+            var s = JSON.parse(raw)
+            if (!s || typeof s !== 'object' || !Number.isFinite(s.width) || !Number.isFinite(s.height)) return null
+            return clampSize(s.width, s.height)
+          } catch (e) { return null }
+        }
+        function saveSize(s) {
+          try { localStorage.setItem(SIZE_KEY, s ? JSON.stringify(s) : null) } catch (e) { /* ignore */ }
+        }
+
         // ---------- Task Plan panel (conversation.composer.dock) ----------
         function TaskPanel(props) {
           var sessionId = resolveSessionId(props);
@@ -133,6 +164,54 @@ window.__ModuleLoader__.load({
           var expandedOverride = ex[0], setExpandedOverride = ex[1];
           var ly = React.useState(getLayout());
           var layout = ly[0], setLayoutState = ly[1];
+          // User size for the side layouts (null = default). Saved on pointer-up, not on every move.
+          var sz = React.useState(getSize);
+          var size = sz[0], setSizeState = sz[1];
+          var dragRef = React.useRef(null); // { axis: 'both'|'x'|'y', x, y, width, height, live }
+          function beginResize(mode, ev) {
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault()
+            var vw = (typeof window.innerWidth === 'number' && window.innerWidth) || 1920
+            var vh = (typeof window.innerHeight === 'number' && window.innerHeight) || 1080
+            var start = size || { width: DEFAULT_SIZE.width, height: Math.min(0.64 * vh, 560) }
+            // mode is the moving edge ('corner' | 'left'/'right' | 'top'/'bottom'); the axis follows from it
+            var axis = mode === 'corner' ? 'both' : mode === 'left' || mode === 'right' ? 'x' : 'y'
+            dragRef.current = { axis: axis, x: ev.clientX, y: ev.clientY, width: start.width, height: start.height }
+            dragRef.current.live = null
+            document.addEventListener('pointermove', onResizeMove)
+            document.addEventListener('pointerup', endResize)
+          }
+          function onResizeMove(ev) {
+            var d = dragRef.current
+            var dx = ev.clientX - d.x, dy = ev.clientY - d.y
+            // Anchors stay in the corners: on a right-anchored layout the pointer travels left to
+            // widen; on a bottom-anchored one it travels up to grow. Each edge handle uses one axis,
+            // so a diagonal move on it never leaks into the other dimension.
+            var rightAnchored = layout === 'right-bottom' || layout === 'right-top'
+            var bottomAnchored = layout === 'right-bottom' || layout === 'left-bottom'
+            var w = d.axis === 'y' ? d.width : d.width + (rightAnchored ? -dx : dx)
+            var h = d.axis === 'x' ? d.height : d.height + (bottomAnchored ? -dy : dy)
+            var next = clampSize(w, h)
+            dragRef.current.live = next
+            setSizeState(next)
+          }
+          function endResize() {
+            // Unregister first, then drop the drag: the pointermove/pointerup listeners only
+            // exist while a drag is active, so onResizeMove never sees a missing drag.
+            document.removeEventListener('pointermove', onResizeMove)
+            document.removeEventListener('pointerup', endResize)
+            // save the live size (the `size` from this render's closure is stale after the moves);
+            // dragRef.current is always set here: the listener only exists during the drag
+            if (dragRef.current.live) saveSize(dragRef.current.live)
+            dragRef.current = null
+          }
+          function resetSize() { setSizeState(null); saveSize(null) }
+          React.useEffect(function() {
+            return function() {
+              // unmounted mid-drag: never leave document listeners behind
+              document.removeEventListener('pointermove', onResizeMove)
+              document.removeEventListener('pointerup', endResize)
+            }
+          }, [])
           var tp = React.useState(isTaskPlanEnabled());
           var taskPlanOn = tp[0], setTaskPlanOn = tp[1];
           var cw = React.useState(null);
@@ -379,6 +458,39 @@ window.__ModuleLoader__.load({
             }, null, 2), 'application/json');
           }
 
+          // Which vertical / horizontal edge is free (moves) per layout; the anchor never moves.
+          var anchor = layout === 'right-bottom' ? 'rb' : layout === 'right-top' ? 'rt' : layout === 'left-top' ? 'lt' : 'lb';
+          var freeV = anchor === 'rb' || anchor === 'rt' ? 'left' : 'right';   // anchored right -> left edge moves
+          var freeH = anchor === 'rb' || anchor === 'lb' ? 'top' : 'bottom';    // anchored bottom -> top edge moves
+          function resizeHandle(label, title, mode, pos, size) {
+            return h('div', {
+              'aria-label': label,
+              title: title,
+              onPointerDown: function(ev) {
+                if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation()
+                beginResize(mode, ev)
+              },
+              onDoubleClick: function(ev) {
+                if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation()
+                resetSize()
+              },
+              style: {
+                position: 'absolute', zIndex: 1, borderRadius: 6,
+                background: 'transparent',
+                ...pos, ...size,
+              },
+              // the hint lights up on hover (rule in the panel <style>); the corner shows a grip
+            }, h('div', {
+              style: {
+                position: 'absolute', inset: 0, borderRadius: 6, pointerEvents: 'none',
+                background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)', opacity: 0, transition: 'opacity 0.15s',
+              },
+              className: 'enhance-prompt-resize-hint',
+            }, mode === 'corner' ? h('span', {
+              style: { position: 'absolute', right: 3, bottom: 2, fontSize: 9, lineHeight: 1, color: 'var(--dsw-alias-label-secondary)', opacity: 0.9, pointerEvents: 'none' },
+            }, '⌟') : null));
+          }
+
           function iconBtn(label, title, onClick, child, color) {
             return h('button', {
               onClick: function(e) { e.stopPropagation(); onClick(e); },
@@ -409,8 +521,9 @@ window.__ModuleLoader__.load({
           };
           if (isSide) {
             panelStyle.position = 'fixed';
-            panelStyle.width = 310;
-            panelStyle.maxHeight = 'min(64vh, 560px)';
+            // User size (drag the corner/edges) or the default; the viewport clamp already ran.
+            panelStyle.width = size ? size.width : DEFAULT_SIZE.width;
+            panelStyle.maxHeight = size ? size.height : 'min(64vh, 560px)';
             panelStyle.zIndex = 2147483000;
             panelStyle.display = 'flex';
             panelStyle.flexDirection = 'column';
@@ -425,6 +538,7 @@ window.__ModuleLoader__.load({
           }
 
           var listMaxHeight = isSide ? 'calc(min(64vh, 560px) - 46px)' : 300;
+          if (isSide && size) listMaxHeight = size.height - 46;
 
           // Status lookup per (session, task id): O(1) blocked checks even with thousands of rows.
           var statusByKey = {};
@@ -551,8 +665,20 @@ window.__ModuleLoader__.load({
                 '… ' + hiddenCount + ' more tasks (showing ' + (winStart + 1) + '–' + (winStart + visibleRows.length) + ' of ' + rows.length + '; export for the full list)') : null,
             ) : null,
 
+            // Resize handles (side layouts only): only the free edges get one — an anchored edge
+            // never moves, so a handle there would be misleading. Corner (where the two free
+            // edges meet) = both axes; free vertical edge = width; free horizontal edge = height.
+            isSide ? resizeHandle('resize-corner', 'Drag to resize (double-click: default size)', 'corner',
+              anchor === 'rb' ? { left: 0, top: 0 } : anchor === 'rt' ? { left: 0, bottom: 0 } : anchor === 'lt' ? { right: 0, bottom: 0 } : { right: 0, top: 0 },
+              { width: 18, height: 18, cursor: anchor === 'rb' || anchor === 'lt' ? 'nwse-resize' : 'nesw-resize' }) : null,
+            isSide ? resizeHandle('resize-edge-v', 'Drag to resize width', freeV,
+              freeV === 'left' ? { left: 0 } : { right: 0 }, { top: 0, bottom: 0, width: 6, cursor: 'ew-resize' }) : null,
+            isSide ? resizeHandle('resize-edge-h', 'Drag to resize height', freeH,
+              freeH === 'bottom' ? { bottom: 0 } : { top: 0 }, { left: 0, right: 0, height: 6, cursor: 'ns-resize' }) : null,
+
             h('style', null,
               '@keyframes enhance-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.85); } }' +
+              '[aria-label^="resize-"]:hover .enhance-prompt-resize-hint { opacity: 1; }' +
               '[data-composer-dock]{flex-wrap:wrap !important;}'),
           );
 
