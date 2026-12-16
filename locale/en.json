@@ -10,6 +10,8 @@
     "button.label": "Enhance prompt",
     "error.empty": "Type a prompt first, then click the sparkle button.",
     "error.failed": "Enhancement failed",
-    "error.noModel": "No LLM provider/model configured."
+    "error.noModel": "No LLM provider/model configured.",
+    "spark.tooltip": "Enhance prompt (Deep: full context grounding)",
+    "panel.title": "Task Plan"
   }
 }

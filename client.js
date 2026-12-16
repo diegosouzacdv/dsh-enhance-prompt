@@ -58,6 +58,11 @@ window.__ModuleLoader__.load({
           return (s || '').toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, ' ').trim();
         }
 
+        // BR-156: locale of the served UI strings — pt* -> 'pt', anything else -> 'en'.
+        function localeId() {
+          return /^pt/i.test(navigator.language || 'en') ? 'pt' : 'en';
+        }
+
         function downloadFile(name, content, mime) {
           try {
             var blob = new Blob([content], { type: mime });
@@ -132,6 +137,10 @@ window.__ModuleLoader__.load({
           var taskPlanOn = tp[0], setTaskPlanOn = tp[1];
           var cw = React.useState(null);
           var cardWidth = cw[0], setCardWidth = cw[1];
+          // Served UI strings (BR-156): the poll GET may carry the locale dicts;
+          // absent/invalid ui keeps the embedded strings below.
+          var su = React.useState(null);
+          var servedUi = su[0], setServedUi = su[1];
           // Change marker of the last applied snapshot (lets the Host skip unchanged polls).
           var stampRef = React.useRef(null);
 
@@ -188,6 +197,9 @@ window.__ModuleLoader__.load({
                   try {
                     var data = JSON.parse(t);
                     if (!data || data.unchanged) return;
+                    // BR-156: present and valid served ui overrides the embedded strings.
+                    var dict = data.ui ? data.ui[localeId()] : null;
+                    if (dict) setServedUi(dict);
                     var hasContent = data.planId && (
                       (data.rows && data.rows.length) ||
                       (data.tasks && data.tasks.length) ||
@@ -282,11 +294,6 @@ window.__ModuleLoader__.load({
           var success = 'var(--dsw-alias-state-success-primary)';
           var warn = 'var(--dsw-alias-state-warn-primary)';
           var danger = 'var(--dsw-alias-state-error-primary)';
-          var idle = 'var(--dsw-alias-state-idle-primary)';
-          var textP = 'var(--dsw-alias-label-primary)';
-          var textS = 'var(--dsw-alias-label-secondary)';
-          var borderL1 = 'var(--dsw-alias-border-l1)';
-          var borderL2 = 'var(--dsw-alias-border-l2)';
 
           function statusIcon(s) {
             if (s === 'completed') {
@@ -319,6 +326,8 @@ window.__ModuleLoader__.load({
                 'Isso cancela o plano atual e tenta parar o trabalho do agente.\n' +
                 'Esta ação não pode ser desfeita.'
               );
+              // Deliberate asymmetry (S-3): a confirm dialog that fails to open cancels a
+              // DESTRUCTIVE action (fail closed) — never wipe the session plan by accident.
             } catch (e) { ok = false; }
             if (!ok) return;
             fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
@@ -428,7 +437,7 @@ window.__ModuleLoader__.load({
             },
               h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'var(--dsw-alias-state-warn-primary)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent))', flexShrink: 0 } },
                 h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent)' })),
-              h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, 'Task Plan'),
+              h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, servedUi && typeof servedUi['panel.title'] === 'string' ? servedUi['panel.title'] : 'Task Plan'),
               isLive
                 ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
                     h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
@@ -533,10 +542,11 @@ window.__ModuleLoader__.load({
           }
           if (isSide) return panel;
           // Bottom layout: own row below the composer info row. Width = 90% of
-          // the prompt input card (5% inset each side), measured live.
+          // the prompt input card (5% inset each side), measured live; without a
+          // measurable card the wrapper spans the full dock width (100%).
           return h('div', {
             style: {
-              width: cardWidth ? Math.round(cardWidth * 0.9) + 'px' : '90%',
+              width: cardWidth ? Math.round(cardWidth * 0.9) + 'px' : '100%',
               margin: '6px auto 2px',
               order: 99,
               display: 'flex',
@@ -586,6 +596,9 @@ window.__ModuleLoader__.load({
 
           const [loading, setLoading] = React.useState(false);
           const [error, setError] = React.useState(null);
+          // BR-147: the truncation warning is NOT the ephemeral error (5 s timer) —
+          // it persists until the next enhance call clears it.
+          const [warn, setWarn] = React.useState(null);
           const [hasDraft, setHasDraft] = React.useState(false);
           // Semantic draft from the documented useInput hook (null until the bridge reports).
           const [bridge, setBridge] = React.useState(null); // { draft, chips, phase }
@@ -596,6 +609,10 @@ window.__ModuleLoader__.load({
           const abortRef = React.useRef(null);
           // Latest semantic draft state, readable from the async handler after the request returns.
           const bridgeRef = React.useRef(null);
+          // BR-154: snapshot of the pre-enhance draft (bridged mode only) for the one-shot Ctrl+Z undo.
+          const undoRef = React.useRef(null);
+          // BR-156: served UI strings, fetched once per mount; embedded strings stay the fallback.
+          const [uiStrings, setUiStrings] = React.useState(null);
 
           // Watch the editor for draft changes via MutationObserver
           React.useEffect(function() {
@@ -649,11 +666,47 @@ window.__ModuleLoader__.load({
             }
           }, [error]);
 
+          // BR-156: one GET ?ui=1 per mount; a failed/non-2xx/unparsable/absent-ui
+          // response leaves the embedded strings in place.
+          React.useEffect(function() {
+            var stopped = false;
+            fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || '') + '&ui=1', { headers: { 'Accept': 'application/json' } })
+              .then(function(r) { return r.text(); })
+              .then(function(t) {
+                if (stopped) return;
+                try {
+                  var data = JSON.parse(t);
+                  var dict = data && data.ui ? data.ui[localeId()] : null;
+                  if (dict && typeof dict['spark.tooltip'] === 'string') setUiStrings(dict);
+                } catch (e) { /* embedded fallback */ }
+              })
+              .catch(function() { /* embedded fallback */ });
+            return function() { stopped = true; };
+          }, [sessionId]);
+
           bridgeRef.current = bridge;
           var bridged = !bridgeFailed && bridge !== null;
           var draftPresent = bridged ? bridge.draft.trim().length > 0 : hasDraft;
           // The editor is read-only while a message is being sent: do not rewrite it then.
           var canEnhance = draftPresent && !loading && (!bridged || bridge.phase === 'plain');
+
+          // BR-154: one-shot Ctrl+Z (Cmd+Z on mac) restores the pre-enhance draft via
+          // setDraft. Registered only in bridged mode — without setDraft there is no way
+          // to write the editor. A new successful enhance replaces the snapshot.
+          React.useEffect(function() {
+            if (!bridged) return undefined;
+            /* node:coverage ignore next */ // unreachable: bridged comes from the documented slot API, which provides inputActions.setDraft together with useInput
+            if (!inputActions || !inputActions.setDraft) return undefined;
+            function onUndoKey(e) {
+              if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && undoRef.current !== null) {
+                var snapshot = undoRef.current;
+                undoRef.current = null;
+                inputActions.setDraft(snapshot);
+              }
+            }
+            document.addEventListener('keydown', onUndoKey);
+            return function() { document.removeEventListener('keydown', onUndoKey); };
+          }, [bridged]);
 
           async function handleEnhance() {
             if (!canEnhance) return;
@@ -665,12 +718,15 @@ window.__ModuleLoader__.load({
               var okChips = true;
               try {
                 okChips = window.confirm('Seu rascunho tem ' + bridge.chips + ' refer\u00eancia(s) (@). O aprimoramento as converte em texto simples. Continuar?');
+                // S-3: applying the enhancement is non-destructive (the original text is in
+                // this message and undoable), so a failed dialog proceeds instead of wedging the flow.
               } catch (e) { okChips = true; }
               if (!okChips) return;
             }
 
             setLoading(true);
             setError(null);
+            setWarn(null);
 
             var controller = new AbortController();
             abortRef.current = controller;
@@ -718,16 +774,19 @@ window.__ModuleLoader__.load({
                     var okReplace = true;
                     try {
                       okReplace = window.confirm('Voc\u00ea editou o rascunho enquanto o aprimoramento rodava. Substituir pelo texto aprimorado?');
+                      // S-3: non-destructive replace (the pre-enhance snapshot is one Ctrl+Z away),
+                      // so a failed dialog proceeds instead of wedging the flow.
                     } catch (e) { okReplace = true; }
                     if (!okReplace) return;
                   }
                 }
                 // Replace the draft with the enhanced text
                 if (inputActions && inputActions.setDraft) {
+                  if (bridged) undoRef.current = draft; // BR-154: snapshot before applying
                   inputActions.setDraft(data.enhanced);
                 }
                 if (data.truncated) {
-                  setError('Resposta cortada pelo limite de sa\u00edda (maxOutputTokens): revise o final do prompt.');
+                  setWarn('Resposta cortada pelo limite de sa\u00edda (maxOutputTokens): revise o final do prompt.');
                 }
               } else {
                 var errMsg = data.error || ('HTTP ' + response.status);
@@ -799,6 +858,12 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'M5 17l0.5 1.5L7 19l-1.5 0.5L5 21l-0.5-1.5L3 19l1.5-0.5L5 17z', fill: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 20%, transparent)' }),
               );
 
+          // BR-156: the served 'spark.tooltip' replaces the Deep/Quick base of the
+          // tooltip; the loading title and the usage/call suffixes stay composed here.
+          var tooltipBase = uiStrings
+            ? uiStrings['spark.tooltip']
+            : (detailMode === 'deep' ? 'Enhance prompt (Deep: full context grounding)' : 'Enhance prompt (Quick: fast expansion)');
+
           // Theme-driven neon card (follows the applied DSH theme)
           var neonColor = detailMode === 'deep'
             ? 'var(--dsw-alias-brand-primary)'
@@ -831,7 +896,7 @@ window.__ModuleLoader__.load({
                   }))
               : null,
 
-            error ? h('div', {
+            (error || warn) ? h('div', {
               style: {
                 position: 'absolute',
                 bottom: '100%',
@@ -848,7 +913,7 @@ window.__ModuleLoader__.load({
                 zIndex: 10,
                 pointerEvents: 'none',
               },
-            }, error) : null,
+            }, error || warn) : null,
 
             // Detail level toggle: D (deep) / Q (quick)
             h('button', {
@@ -886,9 +951,7 @@ window.__ModuleLoader__.load({
               disabled: !canEnhance && !loading,
               title: (loading
                 ? 'Cancel enhancement'
-                : detailMode === 'deep'
-                  ? 'Enhance prompt (Deep: full context grounding)'
-                  : 'Enhance prompt (Quick: fast expansion)') +
+                : tooltipBase) +
                 (lastUsage ? ' — last call: in ' + fmtTokens(lastUsage.inputTokens) + ' / out ' + fmtTokens(lastUsage.outputTokens) + ' tokens' : '') +
                 (!loading ? ' — uses one extra model call' : ''),
               'aria-label': loading ? 'Cancel enhancement' : 'Enhance prompt',

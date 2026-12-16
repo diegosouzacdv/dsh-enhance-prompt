@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — DeepSeek Harness Plugin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.6.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.4-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -25,7 +25,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **Error preservation** — error messages, warnings, and stack traces in your input are preserved **verbatim** in a marked block
 - **Slash command** — `/enhance <text>` directly in the composer
 - **Uses your session's model** — no separate API key; inherits provider/model from the composer
-- **Undo** — Ctrl+Z restores your original prompt
+- **Undo** — Ctrl+Z (⌘Z on macOS) restores your original prompt after an enhancement (one-shot; a new ✨ replaces the snapshot; works when the composer exposes the `useInput` hook — the DOM-fallback mode has no undo)
 
 ### Task Plan (the part Roo/Zoo Code doesn't have)
 - **📋 Live tracking** — the panel marks tasks `pending → in_progress → completed` in real time by folding the model's `todo_write` calls and the authoritative `todo/write` session events
@@ -43,7 +43,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
 - **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
 - **🎨 Theme-aware** — every color uses DSH theme tokens (`--dsw-alias-*`); the plugin follows the applied light/dark theme with zero hardcoded colors
-- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live) or floating vertical: left/right × top/bottom
+- **📐 5 panel positions** — horizontal below the prompt input (90% width, measured live; the full dock width when no card is measurable) or floating vertical: left/right × top/bottom
 - **📤 Export** — download the task log as **Markdown** or **JSON** (statuses, weights, estimates, dependencies, timestamps)
 - **🗑️ Safe clear** — the ⌫ button asks for confirmation before wiping the plan and stopping the agent
 
@@ -87,7 +87,7 @@ model calls todo_write ──> tool/call event (instant mirror)
 | Enhance / send prompt while a plan exists | New tasks are **appended** (dedup by content); existing tasks keep their status |
 | Model updates via `todo_write` | The model's list is authoritative; it may complete, reorder, or prune tasks |
 | Error during execution | `Debug: ...` task auto-injected (max 3, deduplicated; only when a live list exists). The model's next `todo_write` replaces the list and may drop it |
-| Auto plan (any prompt, toggle ON) | Same merge as a manual enhance, in the background; 5 s cooldown per session |
+| Auto plan (any direct message, toggle ON) | Same merge as a manual enhance, in the background; 5 s cooldown per session. A generation that produces no tasks is free: no usage is recorded and the cooldown/hourly cap are not consumed |
 | Model clears its list (`todo_write` with `[]`) | The panel hides and the planned tasks are dropped |
 | Subagent starts | Its todo list is linked under the parent's active task (kept on resume) |
 | ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent |
@@ -186,12 +186,12 @@ dsh plugin install @diegosouzacdv/dsh-enhance-prompt
 
 | Mode | Behavior | Best for |
 |------|----------|----------|
-| **Deep (D)** | Injects workspace + conversation context; 5–12 granular tasks with dependencies | Complex tasks, debugging, investigations |
-| **Quick (Q)** | Fast expansion, no context; 3–6 macro tasks | Simple clarifications, quick rewrites |
+| **Deep (D)** | Injects workspace + conversation context; 5–8 granular tasks with dependencies | Complex tasks, debugging, investigations |
+| **Quick (Q)** | Fast expansion, no context; 3–5 macro tasks | Simple clarifications, quick rewrites |
 
 The composer's D/Q button always sends its own mode with each ✨ request. The `detailLevel` config only sets the default for the `/enhance` command and for auto plans.
 
-Deep context = working directory + session workspace + the last `maxContextMessages` user/assistant messages (each truncated to 800 chars).
+Deep context = working directory + session workspace + the last `maxContextMessages` user/assistant messages (user and latest assistant messages truncated to 600 chars, older assistant messages to 300).
 
 ### `/enhance` command
 
@@ -209,7 +209,7 @@ All routes live under `/plugin/enhance-prompt`:
 | `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = composed list with subagent sub-tasks and `depth`), `{ unchanged: true }` when `since` matches, or `{ planId: null, tasks: [], todos: null, rows: [] }` when there is no plan |
 | `PATCH` | Report the Task Plan toggle preference | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (also clears and cancels subagents) |
-| `OPTIONS` | CORS preflight | — | `204` |
+| `OPTIONS` | Preflight (same-origin, no CORS headers) | — | `204` |
 
 Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON or empty text, `409` no active session, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
 
@@ -326,8 +326,8 @@ enhance-prompt/
 │   ├── coverage.test.mjs # Host branch/limit/failure tests (100% of index.js)
 │   └── client.test.mjs   # Client tests: client.js in a vm with a mini React (100% of client.js)
 ├── locale/
-│   ├── en.json           # English metadata
-│   └── pt.json           # Portuguese metadata
+│   ├── en.json           # English metadata + served ui.* strings
+│   └── pt.json           # Portuguese metadata + served ui.* strings
 └── docs/
     ├── DETAIL.md         # Plugin Manager detail page
     └── TECHNICAL.md      # Technical deep-dive (PT) — architecture, flows, DSH docs used
@@ -348,6 +348,7 @@ enhance-prompt/
 - `conversation.input.right` slot — the composer card (D/Q, ✨, Task Plan toggle)
 - `conversation.composer.dock` slot — the Task Plan panel (full-width row below the composer info, width measured live from the input card via ResizeObserver; side layouts portal to `document.body`)
 - Session identity via the slot's `inject: sessionId => props` hook
+- Dynamic UI strings: one `GET ?ui=1` per mount reads the `ui.*` keys served on the route answers (pt for `pt*` navigator languages, en otherwise); failures keep the embedded strings
 - All styling through DSH theme tokens (`--dsw-alias-*`) + `color-mix()`
 
 ---
@@ -361,7 +362,7 @@ enhance-prompt/
 | "No active session found" | Open a workspace/session first |
 | "Rate limited" | Wait 3 s after the last *successful* manual enhancement (global limit; auto plans bypass it). Shown as an error message, HTTP 500 |
 | "An enhancement is already running for this session" | One manual enhancement per session at a time; cancel the running one (✨ again) or wait |
-| "Resposta cortada pelo limite de saída" (red hint after ✨) | The reply hit `maxOutputTokens`; raise it (the dangling `<task_list>` is already removed from your prompt) |
+| "Resposta cortada pelo limite de saída" (red hint after ✨) | The reply hit `maxOutputTokens`; raise it (the dangling `<task_list>` is already removed from your prompt). The hint **persists until the next ✨ call** — it is a warning, not the 5 s error bubble |
 | Auto plans use too many tokens | Set `autoPlan: off`, or `autoPlanModel` to a cheaper model; check the `⚡` counter in the panel header |
 | ✨ asks to confirm about references | The editor's `@` chips become plain text when the enhanced prompt replaces the draft |
 | Panel stays on `PLAN` after an auto plan | Expected until the model first calls `todo_write`: it receives the instructions as dynamic context, but may choose not to track a trivial request |

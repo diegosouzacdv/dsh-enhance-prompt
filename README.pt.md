@@ -1,7 +1,7 @@
 # ✨ Enhance Prompt + Task Plan — Plugin para DeepSeek Harness
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.6.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.4-blue.svg)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@diegosouzacdv/dsh-enhance-prompt)](https://www.npmjs.com/package/@diegosouzacdv/dsh-enhance-prompt)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.0-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -25,7 +25,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **Preservação de erros** — mensagens de erro, warnings e stack traces no seu input são preservados **verbatim** em um bloco marcado
 - **Comando de barra** — `/enhance <texto>` direto no composer
 - **Usa o modelo da sessão** — sem API key separada; herda provider/modelo do seletor do composer
-- **Desfazer** — Ctrl+Z restaura o prompt original
+- **Desfazer** — Ctrl+Z (⌘Z no macOS) restaura o prompt original após um aprimoramento (one-shot; um novo ✨ substitui o snapshot; funciona quando o composer expõe o hook `useInput` — no modo fallback por DOM não há desfazer)
 
 ### Task Plan (a parte que o Roo/Zoo Code não tem)
 - **📋 Rastreamento ao vivo** — o painel marca tarefas `pendente → em progresso → concluída` em tempo real, fazendo fold das chamadas `todo_write` do modelo e dos eventos `todo/write` autoritativos da sessão
@@ -33,7 +33,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **⏱️ Estimativas de tempo** — `~Xm` por tarefa e `~Ym` total no header
 - **🔗 Chips de dependência** — `⇠ T1,T2` com indentação; tarefas bloqueadas ficam esmaecidas até as dependências concluírem
 - **🤖 Auto-correção / ramificação dinâmica** — quando uma tool falha (`tool/result` com `isError`) ou o agente erra **e o modelo já está rastreando uma lista ao vivo**, uma task `Debug: ...` é injetada automaticamente (laranja, chip `auto`, máx. 3 por plano, deduplicadas). Cancelamentos e negações de política são ignorados
-- **🚀 Auto-plano inteligente** — com o toggle ligado (**padrão: ligado**) e `autoPlan: smart` (padrão), um prompt direto substancial (40+ caracteres, que não seja confirmação nem comando, sem plano já em andamento) recebe uma pequena chamada **só de plano** em background (sem reescrever o prompt, contexto Quick, menor esforço de raciocínio, teto de saída). `autoPlan: always` planeja todo prompt direto; `off` desliga. O prompt enviado **não** é modificado: as instruções chegam ao modelo como contexto dinâmico durável (`ctx.systemPrompt.context`) até ele começar a rastrear com `todo_write`. Contexto injetado, lembretes e mensagens entre agentes nunca disparam um plano
+- **🚀 Auto-plano inteligente** — com o toggle ligado (**padrão: ligado**) e `autoPlan: smart` (padrão), um prompt direto substancial (40+ caracteres, que não seja confirmação nem comando, sem plano já em andamento) recebe uma pequena chamada **só de plano** em background (sem reescrever o prompt, contexto Quick, menor esforço de raciocínio, teto de saída). `autoPlan: always` planeja todo prompt direto; `off` desliga. Uma geração que **não traz tasks** é descartada e **grátis**: não registra usage no contador `⚡` e não consome o cooldown de 5 s nem o teto por hora. O prompt enviado **não** é modificado: as instruções chegam ao modelo como contexto dinâmico durável (`ctx.systemPrompt.context`) até ele começar a rastrear com `todo_write`. Contexto injetado, lembretes e mensagens entre agentes nunca disparam um plano
 - **🗂️ Collapse inteligente** — no layout inferior, planos Quick começam recolhidos (só a barra de progresso) e planos Deep começam expandidos; clique no header para alternar
 - **🌳 Hierarquia de subagentes** — as tasks de um subagente aparecem como **sub-tasks da task ativa do pai**, recursivamente (subagente de subagente aninha mais um nível), com chip do agente e indentação. Funciona até 10.000 níveis / linhas
 - **♾️ Até 10.000 tasks** por plano, por lista ao vivo e por árvore composta (o painel renderiza uma janela de 400 linhas em torno da task ativa e a exportação leva tudo)
@@ -43,7 +43,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **🔒 Isolamento por sessão** — cada sessão vê apenas o próprio plano (`sessionId` exato via hook `inject` do slot)
 - **💾 Persistência durável** — planos, status ao vivo e preferências são salvos em `<profile>/enhance-prompt-state.json` (escrita atômica, retenção de 7 dias) e **sobrevivem a reinícios**
 - **🎨 Segue o tema** — todas as cores usam tokens de tema do DSH (`--dsw-alias-*`); o plugin acompanha o tema claro/escuro aplicado, com zero cores hardcoded
-- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo) ou flutuante vertical: esquerda/direita × cima/baixo
+- **📐 5 posições de painel** — horizontal abaixo do input de prompt (90% da largura, medida ao vivo; a largura total do dock quando não há card mensurável) ou flutuante vertical: esquerda/direita × cima/baixo
 - **📤 Exportação** — baixe o log de tarefas em **Markdown** ou **JSON** (status, pesos, estimativas, dependências, timestamps)
 - **🗑️ Limpeza segura** — o botão ⌫ pede confirmação antes de apagar o plano e parar o agente
 
@@ -87,7 +87,7 @@ modelo chama todo_write ──> evento tool/call (espelho instantâneo)
 | Aprimorar / enviar prompt com plano existente | Tasks novas são **anexadas** (dedup por conteúdo); as existentes mantêm o status |
 | Modelo atualiza via `todo_write` | A lista do modelo é autoritativa; ele pode concluir, reordenar ou podar tasks |
 | Erro durante a execução | Task `Debug: ...` auto-injetada (máx. 3, deduplicadas; só quando existe lista ao vivo). O próximo `todo_write` do modelo substitui a lista e pode removê-la |
-| Auto-plano (qualquer prompt, toggle ligado) | Mesmo merge do aprimoramento manual, em background; cooldown de 5 s por sessão |
+| Auto-plano (qualquer mensagem direta, toggle ligado) | Mesmo merge do aprimoramento manual, em background; cooldown de 5 s por sessão. Geração sem tasks é grátis: não registra usage nem consome cooldown/teto |
 | Modelo limpa a lista (`todo_write` com `[]`) | O painel se esconde e as tasks planejadas são descartadas |
 | Subagente inicia | A lista dele é ligada sob a task ativa do pai (mantida ao retomar) |
 | ⌫ Limpar (com confirmação) | Apaga o plano da sessão **e** tenta parar o agente (best-effort) |
@@ -186,12 +186,12 @@ dsh plugin install @diegosouzacdv/dsh-enhance-prompt
 
 | Modo | Comportamento | Ideal para |
 |------|----------|----------|
-| **Deep (D)** | Injeta contexto de workspace + conversa; 5–12 tasks granulares com dependências | Tarefas complexas, debugging, investigações |
-| **Quick (Q)** | Expansão rápida, sem contexto; 3–6 macro-tasks | Esclarecimentos simples, reescritas rápidas |
+| **Deep (D)** | Injeta contexto de workspace + conversa; 5–8 tasks granulares com dependências | Tarefas complexas, debugging, investigações |
+| **Quick (Q)** | Expansão rápida, sem contexto; 3–5 macro-tasks | Esclarecimentos simples, reescritas rápidas |
 
 O botão D/Q do composer sempre envia o próprio modo a cada pedido do ✨. O `detailLevel` do config só define o padrão do comando `/enhance` e dos auto-planos.
 
-Contexto Deep = diretório de trabalho + workspace da sessão + as últimas `maxContextMessages` mensagens de usuário/assistente (cada uma truncada em 800 caracteres).
+Contexto Deep = diretório de trabalho + workspace da sessão + as últimas `maxContextMessages` mensagens de usuário/assistente (usuário e último assistente truncados em 600 caracteres, assistentes anteriores em 300).
 
 ### Comando `/enhance`
 
@@ -209,7 +209,7 @@ Todas as rotas ficam em `/plugin/enhance-prompt`:
 | `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = lista composta com sub-tasks de subagentes e `depth`), `{ unchanged: true }` quando `since` confere, ou `{ planId: null, tasks: [], todos: null, rows: [] }` quando não há plano |
 | `PATCH` | Reporta a preferência do toggle | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Limpa o plano da sessão + para o agente (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (também limpa e cancela subagentes) |
-| `OPTIONS` | Preflight CORS | — | `204` |
+| `OPTIONS` | Preflight (mesma origem, sem headers CORS) | — | `204` |
 
 Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido ou texto vazio, `409` sem sessão ativa, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
 
@@ -284,7 +284,7 @@ O plugin gasta tokens do **modelo da sua sessão** nas próprias chamadas. Estim
 | `## Task Management` no seu prompt | +~250 | n/a | fica no histórico até a compactação |
 | `todo_write` pelo modelo | n/a | ~25 por task por chamada | a tool substitui a lista inteira; o plugin pede atualizações em lote |
 
-Controles embutidos (todos no `cordis.patch.yml`): o **menor esforço de raciocínio** que o modelo oferece, **teto de saída** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), chamadas de auto-plano só de plano (sem reescrever o prompt), uma chamada por vez por sessão, limite de 30/hora e cancelamento que realmente para a chamada ao LLM. O header do painel mostra `⚡` com os tokens dessas chamadas (reportados pelo provedor). **Essas chamadas não entram no medidor de tokens da sessão do DSH**, que só lê o uso de `assistant/message`; use o contador `⚡`. Com `autoPlan: off` os planos em background ficam desligados.
+Controles embutidos (todos no `cordis.patch.yml`): o **menor esforço de raciocínio** que o modelo oferece, **teto de saída** (`maxOutputTokens` 4096, `autoPlanMaxOutputTokens` 1536), chamadas de auto-plano só de plano (sem reescrever o prompt), uma chamada por vez por sessão, limite de 30/hora e cancelamento que realmente para a chamada ao LLM. Chamadas do auto-plano que **não produzem tasks** são descartadas e grátis: não entram no contador `⚡` nem consomem o cooldown de 5 s ou o limite de 30/hora. O header do painel mostra `⚡` com os tokens dessas chamadas (reportados pelo provedor). **Essas chamadas não entram no medidor de tokens da sessão do DSH**, que só lê o uso de `assistant/message`; use o contador `⚡`. Com `autoPlan: off` os planos em background ficam desligados.
 
 ## Comparação: vs Zoo Code / Roo Code
 
@@ -324,8 +324,8 @@ enhance-prompt/
 ├── test/
 │   └── host.test.mjs     # Testes do Host contra um contexto Cordis simulado (node --test)
 ├── locale/
-│   ├── en.json           # Metadados em inglês
-│   └── pt.json           # Metadados em português
+│   ├── en.json           # Metadados em inglês + strings ui.* servidas
+│   └── pt.json           # Metadados em português + strings ui.* servidas
 └── docs/
     ├── DETAIL.md         # Página de detalhe no Plugin Manager
     └── TECHNICAL.md      # Mergulho técnico (PT) — arquitetura, fluxos, docs do DSH usadas
@@ -346,6 +346,7 @@ enhance-prompt/
 - Slot `conversation.input.right` — o card do composer (D/Q, ✨, toggle do Task Plan)
 - Slot `conversation.composer.dock` — o painel Task Plan (row full-width abaixo das infos do composer, largura medida ao vivo do card de input via ResizeObserver; layouts laterais usam portal para `document.body`)
 - Identidade de sessão via hook `inject: sessionId => props` do slot
+- Strings de UI dinâmicas: um `GET ?ui=1` por mount lê as chaves `ui.*` servidas nas respostas da rota (pt para idiomas `pt*` do navigator, en nos demais); falhas mantêm as strings embutidas
 - Todo o estilo via tokens de tema do DSH (`--dsw-alias-*`) + `color-mix()`
 
 ---
@@ -359,7 +360,7 @@ enhance-prompt/
 | "No active session found" | Abra um workspace/sessão antes |
 | "Rate limited" | Aguarde 3 s após o último aprimoramento manual *bem-sucedido* (limite global; auto-planos não sofrem rate limit). Aparece como mensagem de erro, HTTP 500 |
 | "An enhancement is already running for this session" | Um aprimoramento manual por sessão por vez; cancele o atual (✨ de novo) ou aguarde |
-| "Resposta cortada pelo limite de saída" (aviso vermelho após o ✨) | A resposta atingiu `maxOutputTokens`; aumente (o `<task_list>` pendurado já é removido do seu prompt) |
+| "Resposta cortada pelo limite de saída" (aviso vermelho após o ✨) | A resposta atingiu `maxOutputTokens`; aumente (o `<task_list>` pendurado já é removido do seu prompt). O aviso **persiste até a próxima chamada do ✨** — é um warning, não a bolha de erro de 5 s |
 | Auto-planos gastam muitos tokens | Use `autoPlan: off`, ou `autoPlanModel` com um modelo mais barato; confira o contador `⚡` no header do painel |
 | ✨ pede confirmação sobre referências | Os chips `@` do editor viram texto simples quando o prompt aprimorado substitui o rascunho |
 | Painel fica em `PLAN` após um auto-plano | Esperado até o modelo chamar `todo_write` pela primeira vez: ele recebe as instruções como contexto dinâmico, mas pode escolher não rastrear um pedido trivial |

@@ -21,6 +21,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { fileURLToPath } from 'node:url'
 
 const QUICK_SYSTEM_PROMPT = `You are a prompt engineer. Expand the user's brief prompt into a clearer, more specific, and technically precise version. Rules:
 1. Preserve the original intent exactly.
@@ -328,7 +329,7 @@ export function apply(ctx, config) {
   }
 
   // detailLevel: 'quick' (fast, no context) or 'deep' (full context grounding)
-  const detailLevel = config.detailLevel || 'deep'
+  const detailLevel = config.detailLevel === 'quick' ? 'quick' : 'deep'
 
   // --- Cost controls (every option has a safe default) ---
   const posInt = (v, d) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : d)
@@ -344,6 +345,13 @@ export function apply(ctx, config) {
   const temperature = Number.isFinite(config.temperature) ? config.temperature : undefined
   const maxContextChars = Number.isFinite(config.maxContextChars) && config.maxContextChars >= 0 ? Math.floor(config.maxContextChars) : 4000
   const panelMode = config.panel === 'off' ? 'off' : 'on'
+  // BR-156: served UI strings — the locale dicts ship with the package and ride on
+  // every GET answer so the client can localize the ✨ tooltip and the panel title.
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const servedUi = {
+    en: JSON.parse(fs.readFileSync(path.join(here, 'locale', 'en.json'), 'utf8')).ui,
+    pt: JSON.parse(fs.readFileSync(path.join(here, 'locale', 'pt.json'), 'utf8')).ui,
+  }
 
   /** Count one LLM call (and the provider-reported tokens, when the adapter sends a usage chunk). */
   function addUsage(sid, usage, kind) {
@@ -552,9 +560,10 @@ export function apply(ctx, config) {
    * Auto Task Plan: when the client toggle is ON for a session, a direct user
    * message may trigger a background task-plan generation (fire-and-forget).
    * Cost controls: smart filter (see autoPlanSkipReason), one call at a time per
-   * session, hourly cap, 5 s cooldown, a plan-only prompt (no rewritten prompt is
-   * generated), Quick context by default, a small output cap and the lowest
-   * reasoning effort.
+   * session, hourly cap, 5 s cooldown — counted only by calls that actually
+   * produce tasks (an empty generation is free) — plus a plan-only prompt (no
+   * rewritten prompt is generated), Quick context by default, a small output cap
+   * and the lowest reasoning effort.
    */
   function scheduleAutoPlan(sid, text) {
     try {
@@ -564,11 +573,7 @@ export function apply(ctx, config) {
       if (autoPlanSkipReason(sid, text)) return
       const agent = agents.get(sid)
       if (!agent) return
-      autoPlanCooldown.set(sid, nowTs)
       autoPlanInFlight.add(sid)
-      const times = (autoPlanTimes.get(sid) || []).filter((t) => nowTs - t < 3600000)
-      times.push(nowTs)
-      autoPlanTimes.set(sid, times)
 
       ;(async () => {
         try {
@@ -581,6 +586,12 @@ export function apply(ctx, config) {
             model: config.autoPlanModel || undefined,
           })
           if (!result.tasks.length) return
+          // The generation produced a plan: only now do the 5 s cooldown and the
+          // hourly cap count the attempt (a response without tasks is free).
+          autoPlanCooldown.set(sid, nowTs)
+          const times = (autoPlanTimes.get(sid) || []).filter((t) => nowTs - t < 3600000)
+          times.push(nowTs)
+          autoPlanTimes.set(sid, times)
           storePlan(sid, result.tasks, autoPlanDetail, { instructed: false, keepRev: true })
         } catch {
           // Auto-generation must never surface errors to the user.
@@ -828,7 +839,7 @@ export function apply(ctx, config) {
         if (event.type === 'user/message') {
           if (taskPlanPrefs.get(sid) === true && isDirectUserMessage(event.data)) {
             const text = extractUserText(event)
-            if (text && text.length >= 8) scheduleAutoPlan(sid, text)
+            if (text) scheduleAutoPlan(sid, text)
           }
           return
         }
@@ -1017,7 +1028,7 @@ export function apply(ctx, config) {
         ? PLAN_ONLY_SYSTEM_PROMPT
         : (config.systemPrompt || (effectiveQuick ? QUICK_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT))
       const effectiveIncludeContext = effectiveQuick ? false : (config.includeContext !== false)
-      const effectiveMaxContext = config.maxContextMessages || (effectiveQuick ? 3 : 10)
+      const effectiveMaxContext = posInt(config.maxContextMessages, effectiveQuick ? 3 : 10)
       // Task Plan can be disabled per request (client toggle) — classic behavior.
       const effectiveTaskPlan = planOnly ? true : taskPlanEnabled !== false
 
@@ -1108,10 +1119,8 @@ export function apply(ctx, config) {
         throw stopped
       }
 
-      addUsage(sid, usage, kind)
-
       const raw = enhanced.trim()
-      if (!raw) {
+      if (!raw && !planOnly) {
         throw new Error('The model returned an empty response.')
       }
 
@@ -1119,6 +1128,8 @@ export function apply(ctx, config) {
       const parsedResult = effectiveTaskPlan ? parseTaskList(raw) : { text: raw, tasks: [] }
       const cleanText = planOnly ? '' : parsedResult.text
       const tasks = parsedResult.tasks
+      // A planOnly (auto) call that produced no tasks is free: nothing is recorded.
+      if (!(planOnly && tasks.length === 0)) addUsage(sid, usage, kind)
       if (!planOnly && !cleanText) throw new Error('The model returned only a task list and no prompt text.')
 
       // Append the live-tracking instruction only when we actually have tasks.
@@ -1192,12 +1203,12 @@ export function apply(ctx, config) {
             const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
             if (!hasTree) {
-              res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode }))
+              res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
               return
             }
             const stamp = treeStamp(sid)
             if (since && since === stamp) {
-              res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode }))
+              res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
               return
             }
             res.end(JSON.stringify({
@@ -1212,6 +1223,7 @@ export function apply(ctx, config) {
               rows: composeRows(sid),
               usage: usageStats.get(sid) || null,
               panel: panelMode,
+              ui: servedUi,
             }))
             return
           }
@@ -1220,22 +1232,24 @@ export function apply(ctx, config) {
           if (req.method === 'DELETE') {
             const url = new URL(req.url || '/', 'http://localhost')
             const sid = url.searchParams.get('session')
-            const descendants = sid ? descendantsOf(sid) : []
-            let cleared = false
-            if (sid) {
-              cleared = todoState.delete(sid)
-              forget(sid)
-              for (const child of descendants) {
-                todoState.delete(child)
-                subagentLinks.delete(child)
-                forget(child)
-              }
-              linksVersion++
-              reconciled.add(sid) // never resurrect a cleared list from the session log
+            if (!sid || !sid.trim()) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'session query param is required' }))
+              return
             }
+            const descendants = descendantsOf(sid)
+            const cleared = todoState.delete(sid)
+            forget(sid)
+            for (const child of descendants) {
+              todoState.delete(child)
+              subagentLinks.delete(child)
+              forget(child)
+            }
+            linksVersion++
+            reconciled.add(sid) // never resurrect a cleared list from the session log
             saveState()
             // Best-effort: stop the agent (agent.cancel) and its subagents.
-            if (sid) cancelSessionWork(sid, descendants)
+            cancelSessionWork(sid, descendants)
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ cleared, descendants: descendants.length }))
             return
@@ -1243,15 +1257,18 @@ export function apply(ctx, config) {
 
           // --- PATCH: client reports the Task Plan toggle preference per session ---
           if (req.method === 'PATCH') {
-            let body = ''
+            const chunks = []
+            let bodySize = 0
             for await (const chunk of req) {
-              body += chunk
-              if (body.length > MAX_BODY_SIZE) {
+              bodySize += chunk.length
+              if (bodySize > MAX_BODY_SIZE) {
                 res.writeHead(413, { 'Content-Type': 'application/json' })
                 res.end(JSON.stringify({ error: `Request body too large (max ${MAX_BODY_SIZE / 1024} KB)` }))
                 return
               }
+              chunks.push(chunk)
             }
+            const body = Buffer.concat(chunks).toString('utf8')
             try {
               const parsedCfg = JSON.parse(body || '{}')
               if (parsedCfg && typeof parsedCfg.sessionId === 'string' && parsedCfg.sessionId) {
@@ -1291,8 +1308,9 @@ export function apply(ctx, config) {
             return
           }
 
-          // Read request body with size guard
-          let body = ''
+          // Read request body with size guard (chunks accumulate as Buffers so
+          // multibyte UTF-8 sequences split between chunks survive the concat)
+          const chunks = []
           let bodySize = 0
           for await (const chunk of req) {
             bodySize += chunk.length
@@ -1301,8 +1319,9 @@ export function apply(ctx, config) {
               res.end(JSON.stringify({ error: `Request body too large (max ${MAX_BODY_SIZE / 1024} KB)` }))
               return
             }
-            body += chunk
+            chunks.push(chunk)
           }
+          const body = Buffer.concat(chunks).toString('utf8')
 
           let parsed
           try {
@@ -1325,8 +1344,16 @@ export function apply(ctx, config) {
             return
           }
 
+          // Strict detailLevel: only absent/null keeps the configured fallback
+          const rawLevel = parsed.detailLevel
+          if (rawLevel !== undefined && rawLevel !== null && rawLevel !== 'quick' && rawLevel !== 'deep') {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'detailLevel must be "quick" or "deep"' }))
+            return
+          }
+
           // Allow per-request detailLevel override from the client
-          const requestDetailLevel = parsed.detailLevel || null
+          const requestDetailLevel = rawLevel ?? null
           // Task Plan toggle from the client (default: enabled)
           const taskPlanEnabled = parsed.taskPlan !== false
 

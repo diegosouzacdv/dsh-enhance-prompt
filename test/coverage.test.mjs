@@ -290,18 +290,18 @@ test('auto plan: skip reasons (off, command, short, confirmation, plan-active, p
   off.sessionEvent('s', 'user/message', { content: LONG }); await sleep(30); assert.equal(off.llmCalls.length, 0)
 
   let release; const gate = new Promise((r) => { release = r })
-  const h = harness({ agents: ['s'], config: { autoPlanMaxPerHour: 2 }, stream: () => (async function* () { await gate; yield { type: 'text-delta', text: '<task_list>{"tasks":[]}</task_list>' }; yield { type: 'finish' } })() })
+  const h = harness({ agents: ['s'], config: { autoPlanMaxPerHour: 2 } })
   await h.patch('s')
   const say = (t) => { adv(6000); h.sessionEvent('s', 'user/message', { content: t }) }
   say('/enhance something long enough to pass the filter'); say('short msg'); say('ok, perfeito, pode continuar agora por favor'); await sleep(20)
   assert.equal(h.llmCalls.length, 0)
   say(LONG); await sleep(30); assert.equal(h.llmCalls.length, 1)
   say(LONG + ' second while the first is in flight'); await sleep(30); assert.equal(h.llmCalls.length, 1, 'in-flight')
-  release(); await sleep(50)
-  say(LONG + ' third'); await sleep(40); // empty task list -> nothing stored
+  release(); await sleep(50) // 1st call stored a plan: the 5 s cooldown and one hourly slot are consumed
+  h.todo('s', [T('Create the schema', 'completed')]) // live list so plan-pending no longer blocks
+  say(LONG + ' third'); await sleep(40)
   say(LONG + ' fourth'); await sleep(40)
   assert.equal(h.llmCalls.length, 2, 'hourly cap of 2')
-  assert.equal((await h.get('s')).json.planId, null)
 
   const act = harness({ agents: ['s'], config: { autoPlanMaxPerHour: 0 } }); await act.patch('s')
   act.todo('s', [T('running', 'in_progress')])
@@ -315,6 +315,27 @@ test('auto plan: skip reasons (off, command, short, confirmation, plan-active, p
   pend.sessionEvent('p', 'user/message', { content: LONG }); await sleep(30); assert.equal(pend.llmCalls.length, 0, 'plan-pending')
   adv(6000); pend.sessionEvent('q', 'user/message', { content: LONG }); await sleep(50); assert.equal(pend.llmCalls.length, 1, 'stale pending plan no longer blocks')
   adv(6000); pend.sessionEvent('n', 'user/message', { content: LONG }); await sleep(50)
+})
+
+test('auto plan: a planOnly generation without tasks is free (no usage, no cooldown, no hourly slot)', async () => {
+  const h = harness({ agents: ['s'], config: { autoPlanMaxPerHour: 1 }, stream: textStream('   ') })
+  await h.patch('s')
+  const say = async (t) => { h.sessionEvent('s', 'user/message', { content: t }); await sleep(50) }
+  await say(LONG)
+  assert.equal(h.llmCalls.length, 1)
+  assert.equal((await h.get('s')).json.usage, null, 'no usage recorded for the empty planOnly call')
+  assert.equal((await h.get('s')).json.planId, null, 'nothing stored without tasks')
+  await say(LONG + ' second')
+  assert.equal(h.llmCalls.length, 2, 'cooldown not consumed: an immediate 2nd message still triggers')
+  await say(LONG + ' third')
+  assert.equal(h.llmCalls.length, 3, 'hourly cap not consumed either')
+})
+
+test('manual /enhance keeps failing on an empty response (the planOnly exemption does not apply)', async () => {
+  const h = harness({ agents: ['s'], stream: textStream('   ') })
+  const out = await h.run(LONG)
+  assert.equal(out.kind, 'error')
+  assert.match(out.text, /The model returned an empty response\./)
 })
 
 test('auto plan: failures are swallowed, missing agent skipped, throwing agent lookup contained', async () => {
@@ -429,7 +450,7 @@ test('subagent/start: link ceiling (10 000) and depth ceiling; deep chains of em
 // ------------------------------------------------------------------ DELETE / cancel
 test('DELETE: without session, with / without subagents service, throwing cancels', async () => {
   const h = harness({ agents: ['s'] })
-  assert.equal((await h.http('DELETE', '/plugin/enhance-prompt')).json.cleared, false)
+  assert.equal((await h.http('DELETE', '/plugin/enhance-prompt')).status, 400) // BR-24 estrito: session obrigatória
   const noSub = harness({ agents: ['s', 'k'], tweak: (c) => { delete c.subagents } })
   noSub.todo('s', [T('a')]); noSub.emit('subagent/start', { id: 'k', parentSessionId: 's' }); noSub.todo('k', [T('b')])
   assert.equal((await noSub.http('DELETE', '/plugin/enhance-prompt?session=s')).json.descendants, 1)
@@ -710,7 +731,7 @@ test('route: GET shapes (no session, unchanged stamp, tree-only) and POST sessio
   const h = harness({ agents: ['a', 'b'] })
   const none = await h.http('GET', '/plugin/enhance-prompt'); assert.equal(none.json.planId, null); assert.equal(none.json.usage, null)
   const nourl = await h.http('GET', undefined); assert.equal(nourl.status, 200)
-  const dnourl = await h.http('DELETE', undefined); assert.equal(dnourl.status, 200)
+  const dnourl = await h.http('DELETE', undefined); assert.equal(dnourl.status, 400) // BR-24 estrito
   h.todo('a', [T('x')])
   const g1 = (await h.get('a')).json
   const g2 = (await h.get('a', '&since=' + encodeURIComponent(g1.stamp))).json

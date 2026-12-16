@@ -5,15 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.6.4] - 2026-12-15
 
-Docs and test-coverage fixes found by a full system-test cycle (skill `system-test` 1.1.2, 2026-12-13).
+Client UI and packaging verified rule by rule by a full system-test cycle (skill `system-test` 1.2.0, 2026-12-15): 43 rules, 473 declarative browser tests, 16/16 mutation tests killed — plus the docs/test fixes found by the previous cycle.
 
 ### Fixed
 - **Docs disagreed with the code on the auto-plan length floor**: `autoPlan: always` plans **every** direct prompt (no length floor — the "8+ chars" claim was wrong); the `smart` filter floor is `autoPlanMinChars` (default **40**, minimum 8 — not 8). Updated `README.md`, `README.pt.md` and `docs/TECHNICAL.md` (event table and limits table)
+- **Panel footer without a measurable composer card** stretched to `90%` of nothing and deformed the panel: the fallback is now **100%** of the dock width (BR-135)
+- **The "response cut by the output cap" hint vanished after 5 s**, like error bubbles: it now **persists until the next ✨ call** (error messages keep the 5 s auto-clear) (BR-147)
 
 ### Added
 - Regression assertions for the documented slot `inject` session-identity hook of the composer card (`client.js`): `client.js` is back to **100% lines/branches/functions** in `npm run coverage` (suite now at 104 tests)
+- **Undo for ✨**: the pre-enhance draft is snapshotted and a `document` keydown listener restores it — **Ctrl+Z** (or **Cmd+Z**) brings back your original prompt after the enhancement (one-shot; the next ✨ replaces the snapshot; works when the client drives the editor via `useInput` — no undo in the DOM-fallback mode). `README.md`/`docs/DETAIL.md` already promised it — now it is real (BR-154)
+- **Localized UI strings**: the host serves `ui: { en, pt }` (read from the shipped locale files) on every GET response — the Task Plan panel applies it from the poll payload and the ✨ card fetches `GET ?ui=1` once per mount; the locale is picked by `navigator.language` (`pt*` → pt), with the embedded strings as fallback; `locale/*.json` gained `spark.tooltip` and `panel.title` (BR-156)
+- **Declarative system-test suite for the client** (`test/system-test.client.test.mjs`, 473 TCs, part of `npm test`): every slot, preference, poll, render and enhance path probed in a `vm` with a fake React/DOM; mutation proof 16/16 killed; `README.pt.md`, `docs/TECHNICAL.md` and `docs/DETAIL.md` synced
+
+## [1.6.3] - 2026-12-11
+
+Published to npm without changelog notes (docs/test state between 1.6.2 and the system-test cycles). Superseded by 1.6.4.
 
 ## [1.6.2] - 2026-12-12
 

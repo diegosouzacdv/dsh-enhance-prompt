@@ -10,6 +10,8 @@
     "button.label": "Aprimorar prompt",
     "error.empty": "Digite um prompt primeiro, depois clique no botão de brilho.",
     "error.failed": "Falha no aprimoramento",
-    "error.noModel": "Nenhum provider/modelo LLM configurado."
+    "error.noModel": "Nenhum provider/modelo LLM configurado.",
+    "spark.tooltip": "Aprimorar prompt (Deep: contexto completo)",
+    "panel.title": "Plano de Tarefas"
   }
 }

@@ -105,6 +105,7 @@ function env(opts = {}) {
   const e = {
     comps: {}, fetchCalls: [], ls, downloads: [], confirms: [], listenerLog: [],
     fetchHandler: () => ({ status: 200, body: '{}' }),
+    navigator: { language: opts.lang ?? 'en-US' },
     observers: [], resizeObservers: [], editors: {}, fallbackEditor: null, dock: null,
     loadedModule: null, disposed: [],
     advance(ms) {
@@ -145,7 +146,11 @@ function env(opts = {}) {
     querySelector: (sel) => (sel === '[data-composer-dock]' ? e.dock : e.fallbackEditor),
     createElement: () => { if (opts.createElementThrows) throw new Error('no dom'); const a = { click() { e.downloads.push({ name: a.download, href: a.href }) } }; return a },
     body: { id: 'body' },
+    addEventListener: (t, fn) => { (docHandlers[t] ||= []).push(fn) },
+    removeEventListener: (t, fn) => { docHandlers[t] = (docHandlers[t] || []).filter((f) => f !== fn) },
+    dispatchEvent: (ev) => { (docHandlers[ev.type] || []).slice().forEach((f) => f(ev)) },
   }
+  const docHandlers = {}
   const localStorage = {
     getItem: (k) => { if (opts.lsThrows) throw new Error('ls'); return ls.has(k) ? ls.get(k) : null },
     setItem: (k, v) => { if (opts.lsThrows) throw new Error('ls'); ls.set(k, v) },
@@ -158,7 +163,7 @@ function env(opts = {}) {
     return Promise.resolve({ ok: (r.status ?? 200) < 400, status: r.status ?? 200, text: () => Promise.resolve(typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? {})) })
   }
   const sandbox = {
-    window: win, document: doc, localStorage, fetch, console, AbortController, encodeURIComponent, Date, Math, JSON,
+    window: win, document: doc, localStorage, fetch, console, navigator: e.navigator, AbortController, encodeURIComponent, Date, Math, JSON,
     setTimeout: (fn, ms) => addTimer(fn, ms, false), clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1) },
     setInterval: (fn, ms) => addTimer(fn, ms, true), clearInterval: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1) },
     Blob: class { constructor(parts, o) { this.parts = parts; this.type = o?.type } },
@@ -178,6 +183,7 @@ function env(opts = {}) {
   }
   e.win = win
   e.emitWindow = (type) => (handlers[type] || []).slice().forEach((f) => f({ type }))
+  e.docDispatch = (ev) => doc.dispatchEvent(ev)
   return e
 }
 
@@ -264,7 +270,7 @@ test('panel: measures the composer card (ResizeObserver, resize event, zero widt
   noRo.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
   const noCard = env(); noCard.dock = { parentElement: null }; noCard.fetchHandler = () => jsonRes(planState()); noCard.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
   const noDock = env(); noDock.fetchHandler = () => jsonRes(planState()); const a = noDock.mount('enhance-prompt-task-panel', { sessionId: 's' }); await settle()
-  assert.equal(findAll(a.tree, (n) => n.props.style?.width === '90%').length, 1)
+  assert.equal(findAll(a.tree, (n) => n.props.style?.width === '100%' && n.props.style?.order === 99).length, 1)
 })
 
 const panelWith = async (state, opts = {}) => {
@@ -390,11 +396,11 @@ test('button: editor discovery, draft tracking via MutationObserver, retry and c
   e5.observers[0].target.textContent = undefined; e5.observers[0].cb(); assert.equal(enhanceBtn(a5.tree).props.disabled, true)
   // draft emptied without the observer noticing: the click re-reads the DOM and does nothing
   const e6 = env(); e6.fallbackEditor = editorEl('text'); const a6 = e6.mount('enhance-prompt', btnProps())
-  e6.fallbackEditor.textContent = ''; enhanceBtn(a6.tree).props.onClick(); assert.equal(e6.fetchCalls.length, 0)
-  e6.fallbackEditor.textContent = undefined; enhanceBtn(a6.tree).props.onClick(); assert.equal(e6.fetchCalls.length, 0)
+  e6.fallbackEditor.textContent = ''; enhanceBtn(a6.tree).props.onClick(); assert.equal(e6.fetchCalls.filter((c) => c.method === 'POST').length, 0)
+  e6.fallbackEditor.textContent = undefined; enhanceBtn(a6.tree).props.onClick(); assert.equal(e6.fetchCalls.filter((c) => c.method === 'POST').length, 0)
   // the editor disappeared after the draft was seen
   const e7 = env(); e7.fallbackEditor = editorEl('text'); const a7 = e7.mount('enhance-prompt', btnProps())
-  e7.fallbackEditor = null; enhanceBtn(a7.tree).props.onClick(); assert.equal(e7.fetchCalls.length, 0)
+  e7.fallbackEditor = null; enhanceBtn(a7.tree).props.onClick(); assert.equal(e7.fetchCalls.filter((c) => c.method === 'POST').length, 0)
 })
 
 test('button: successful enhancement from the DOM draft, usage tooltip, truncation hint and error auto-clear', async () => {
@@ -405,7 +411,16 @@ test('button: successful enhancement from the DOM draft, usage tooltip, truncati
   assert.equal(props.inputActions.last, 'melhor')
   const body = JSON.parse(e.fetchCalls.at(-1).body); assert.deepEqual([body.text, body.sessionId, body.detailLevel, body.taskPlan], ['meu prompt', 's1', 'deep', true])
   assert.match(textOf(app.tree), /cortada/); assert.match(enhanceBtn(app.tree).props.title, /last call: in 12k/)
-  e.advance(5000); await settle(); assert.doesNotMatch(textOf(app.tree), /cortada/)
+  // BR-147: the truncation warning persists — it does NOT ride the 5 s error timer
+  e.advance(5000); await settle(); assert.match(textOf(app.tree), /cortada/)
+  // ... and the next enhance call clears it
+  e.fetchHandler = () => jsonRes({ enhanced: 'outro' })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'outro'); assert.doesNotMatch(textOf(app.tree), /cortada/)
+  // real errors keep the ephemeral 5 s auto-clear
+  e.fetchHandler = () => jsonRes({ error: 'boom' }, 500)
+  enhanceBtn(app.tree).props.onClick(); await settle(); assert.match(textOf(app.tree), /boom/)
+  e.advance(5000); await settle(); assert.doesNotMatch(textOf(app.tree), /boom/)
   // no inputActions at all
   const bare = env(); bare.fallbackEditor = editorEl('x'); const a = bare.mount('enhance-prompt', { sessionId: 's' })
   bare.fetchHandler = () => jsonRes({ enhanced: 'ok' }); enhanceBtn(a.tree).props.onClick(); await settle()
@@ -445,8 +460,8 @@ test('button: cancel while loading, abort on unmount, disabled while empty and b
   let sig; e3.fetchHandler = (u, o) => { sig = o.signal; return new Promise(() => {}) }
   enhanceBtn(a3.tree).props.onClick(); await settle(); a3.unmount(); assert.equal(sig.aborted, true)
   // clicking an empty / blocked button never calls the host
-  const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps()); enhanceBtn(a4.tree).props.onClick(); assert.equal(e4.fetchCalls.length, 0)
-  const e5 = env(); e5.fallbackEditor = editorEl('   '); const a5 = e5.mount('enhance-prompt', btnProps()); enhanceBtn(a5.tree).props.onClick(); assert.equal(e5.fetchCalls.length, 0)
+  const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps()); enhanceBtn(a4.tree).props.onClick(); assert.equal(e4.fetchCalls.filter((c) => c.method === 'POST').length, 0)
+  const e5 = env(); e5.fallbackEditor = editorEl('   '); const a5 = e5.mount('enhance-prompt', btnProps()); enhanceBtn(a5.tree).props.onClick(); assert.equal(e5.fetchCalls.filter((c) => c.method === 'POST').length, 0)
   // loading button with no abort controller still clears the spinner (defensive path)
   const e6 = env(); e6.fallbackEditor = editorEl('p'); const a6 = e6.mount('enhance-prompt', btnProps())
   e6.fetchHandler = () => new Promise(() => {}); enhanceBtn(a6.tree).props.onClick(); await settle()
@@ -485,10 +500,10 @@ test('bridge: semantic draft drives the button; phase blocks it; chips ask for c
   st.phase = 'sending'; app.rerender(); assert.equal(enhanceBtn(app.tree).props.disabled, true)
   // chips declined
   const e2 = env({ confirmAnswer: false }); const st2 = { draft: 'x', occurrences: [1], phase: 'plain' }; const a2 = e2.mount('enhance-prompt', btnProps({ useInput: inputHook(st2) }))
-  enhanceBtn(a2.tree).props.onClick(); await settle(); assert.equal(e2.fetchCalls.length, 0)
+  enhanceBtn(a2.tree).props.onClick(); await settle(); assert.equal(e2.fetchCalls.filter((c) => c.method === 'POST').length, 0)
   // confirm throwing proceeds
   const e3 = env({ confirmThrows: true }); const a3 = e3.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 'x', occurrences: [1], phase: 'plain' }) })); e3.fetchHandler = () => jsonRes({ enhanced: 'y' })
-  enhanceBtn(a3.tree).props.onClick(); await settle(); assert.equal(e3.fetchCalls.length, 1)
+  enhanceBtn(a3.tree).props.onClick(); await settle(); assert.equal(e3.fetchCalls.filter((c) => c.method === 'POST').length, 1)
   // missing occurrences / phase / non-string draft fall back to defaults
   const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 5 }) })); assert.equal(enhanceBtn(a4.tree).props.disabled, true)
   const same = { draft: 'same', occurrences: [], phase: 'plain' }; const a5 = e4.mount('enhance-prompt', btnProps({ useInput: inputHook(same) })); a5.rerender(); a5.rerender()
@@ -521,6 +536,104 @@ test('bridge: edits made while waiting (replace confirmation), blocked phase, an
   const e5 = env(); const a5 = e5.mount('enhance-prompt', btnProps({ useInput: inputHook({ draft: 'd', occurrences: [], phase: 'plain' }) })); a5.rerender()
 })
 
+
+test('button: one-shot Ctrl+Z undo restores the pre-enhance draft (bridged only, snapshot replaced, cleaned on unmount)', async () => {
+  const key = (e, o = {}) => e.docDispatch({ type: 'keydown', key: 'z', ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {}, ...o })
+  // bridged: no snapshot yet -> Ctrl+Z does nothing
+  const e = env(); const st = { draft: 'original', occurrences: [], phase: 'plain' }
+  const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props); await settle()
+  key(e, { ctrlKey: true })
+  assert.equal(props.inputActions.last, undefined, 'no snapshot: setDraft is never called')
+  // enhance -> Ctrl+Z restores; the second press is a no-op (one-shot)
+  e.fetchHandler = () => jsonRes({ enhanced: 'enhanced' })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'enhanced')
+  key(e, { ctrlKey: true })
+  assert.equal(props.inputActions.last, 'original')
+  props.inputActions.last = undefined
+  key(e, { ctrlKey: true })
+  assert.equal(props.inputActions.last, undefined, 'one-shot: the second Ctrl+Z does nothing')
+  // uppercase Z and Cmd+Z also undo
+  const reenhance = async () => { e.fetchHandler = () => jsonRes({ enhanced: 'e' + Math.random() }); enhanceBtn(app.tree).props.onClick(); await settle() }
+  await reenhance(); key(e, { ctrlKey: true, key: 'Z' }); assert.notEqual(props.inputActions.last, undefined, 'uppercase Z undoes')
+  await reenhance(); key(e, { metaKey: true }); assert.notEqual(props.inputActions.last, undefined, 'Cmd+Z undoes')
+  // plain z, shift+ctrl+z and other keys are ignored
+  await reenhance(); const before = props.inputActions.last
+  key(e); key(e, { shiftKey: true, ctrlKey: true }); key(e, { ctrlKey: true, key: 'a' })
+  assert.equal(props.inputActions.last, before, 'non-undo keys are ignored')
+  // a new enhance replaces the snapshot
+  st.draft = 'orig2'; app.rerender(); await reenhance()
+  key(e, { ctrlKey: true })
+  assert.equal(props.inputActions.last, 'orig2', 'undo restores the latest snapshot')
+  // unmount removes the document listener
+  props.inputActions.last = undefined; app.unmount(); key(e, { ctrlKey: true })
+  assert.equal(props.inputActions.last, undefined, 'listener removed on unmount')
+  // DOM fallback (no useInput): the listener is never registered — Ctrl+Z does not rewrite
+  const f = env(); f.fallbackEditor = editorEl('dom draft'); const fp = btnProps(); const fa = f.mount('enhance-prompt', fp); await settle()
+  f.fetchHandler = () => jsonRes({ enhanced: 'from dom' })
+  enhanceBtn(fa.tree).props.onClick(); await settle()
+  assert.equal(fp.inputActions.last, 'from dom')
+  key(f, { ctrlKey: true })
+  assert.equal(fp.inputActions.last, 'from dom', 'no undo in DOM mode')
+})
+
+test('button: served ui strings via GET ?ui=1 localize the tooltip; failures keep the embedded strings', async () => {
+  const uiGet = (e) => e.fetchCalls.filter((c) => !c.method)
+  const embedded = /Enhance prompt \(Deep: full context grounding\)/
+  const mountUi = async (ui, lang, handler) => {
+    const e = env({ lang }); e.fallbackEditor = editorEl('p')
+    e.fetchHandler = handler || ((u, o) => (o?.method ? jsonRes({}) : jsonRes(ui)))
+    const app = e.mount('enhance-prompt', btnProps()); await settle()
+    return { e, app }
+  }
+  // served pt wins over the embedded base
+  let r = await mountUi({ ui: { pt: { 'spark.tooltip': 'Aprimorar prompt (Deep: contexto completo)' }, en: { 'spark.tooltip': 'x' } } }, 'pt-BR')
+  assert.equal(uiGet(r.e).length, 1); assert.match(uiGet(r.e)[0].url, /\/plugin\/enhance-prompt\?session=s1&ui=1$/)
+  assert.match(enhanceBtn(r.app.tree).props.title, /^Aprimorar prompt \(Deep: contexto completo\) — uses one extra model call$/)
+  // en served for en-US, unsupported locales and a missing navigator.language
+  for (const lang of ['en-US', 'xx-YY', '']) {
+    r = await mountUi({ ui: { en: { 'spark.tooltip': 'Enhance prompt (Deep: full context grounding)' } } }, lang)
+    assert.match(enhanceBtn(r.app.tree).props.title, embedded, String(lang))
+  }
+  // failures keep the embedded strings: rejected fetch, malformed body, null body, ui absent, key not a string
+  r = await mountUi(undefined, 'en-US', () => new Error('offline')); assert.match(enhanceBtn(r.app.tree).props.title, embedded)
+  r = await mountUi(undefined, 'en-US', () => ({ status: 200, body: 'not json' })); assert.match(enhanceBtn(r.app.tree).props.title, embedded)
+  r = await mountUi(undefined, 'en-US', () => ({ status: 403, body: 'null' })); assert.match(enhanceBtn(r.app.tree).props.title, embedded)
+  r = await mountUi({}, 'en-US'); assert.match(enhanceBtn(r.app.tree).props.title, embedded)
+  r = await mountUi({ ui: { en: {} } }, 'en-US'); assert.match(enhanceBtn(r.app.tree).props.title, embedded)
+  r = await mountUi({ ui: { en: { 'spark.tooltip': 7 } } }, 'en-US'); assert.match(enhanceBtn(r.app.tree).props.title, embedded)
+  // no session id: the ui GET still fires, with an empty session
+  const ns = env(); ns.fallbackEditor = editorEl('p'); ns.mount('enhance-prompt', {}); await settle()
+  assert.equal(uiGet(ns).length, 1); assert.match(uiGet(ns)[0].url, /\/plugin\/enhance-prompt\?session=&ui=1$/)
+  // late response after unmount is dropped (stopped guard)
+  const late = env(); late.fallbackEditor = editorEl('p')
+  let resolve; late.fetchHandler = (u, o) => (o?.method ? jsonRes({}) : new Promise((rs) => { resolve = rs }))
+  const la = late.mount('enhance-prompt', btnProps()); await settle(); la.unmount()
+  resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ ui: { pt: { 'spark.tooltip': 'tarde' } } })) }); await settle()
+  assert.match(enhanceBtn(la.tree).props.title, embedded)
+  // the served base composes with the usage suffix and keeps the loading title
+  const u = env({ lang: 'pt-BR' }); u.fallbackEditor = editorEl('p')
+  u.fetchHandler = (uu, o) => (o?.method ? jsonRes({ enhanced: 'x', usage: { inputTokens: 12000, outputTokens: 3 } }) : jsonRes({ ui: { pt: { 'spark.tooltip': 'Dica' } } }))
+  const ua = u.mount('enhance-prompt', btnProps()); await settle()
+  u.fetchHandler = (uu, o) => (o?.method ? jsonRes({ enhanced: 'x', usage: { inputTokens: 12000, outputTokens: 3 } }) : jsonRes({}))
+  enhanceBtn(ua.tree).props.onClick(); await settle()
+  assert.match(enhanceBtn(ua.tree).props.title, /^Dica — last call: in 12k \/ out 3 tokens — uses one extra model call$/)
+})
+
+test('panel: served ui strings rename the title; invalid ui or a missing locale keeps Task Plan', async () => {
+  const panelUi = async (ui, lang) => {
+    const e = env({ lang }); e.fetchHandler = (u, o) => (o?.method ? jsonRes({}) : jsonRes(ui === undefined ? planState() : { ...planState(), ui }))
+    const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+    return { e, app }
+  }
+  let r = await panelUi({ pt: { 'panel.title': 'Plano de Tarefas' } }, 'pt-BR')
+  assert.match(textOf(r.app.tree), /Plano de Tarefas/)
+  assert.equal(r.e.fetchCalls.filter((c) => !c.method).length, 1, 'the panel does not fetch ui on its own')
+  r = await panelUi({ pt: { 'panel.title': 42 } }, 'pt-BR'); assert.match(textOf(r.app.tree), /Task Plan/)
+  r = await panelUi({ pt: { 'panel.title': 'Plano de Tarefas' } }, 'en-US'); assert.match(textOf(r.app.tree), /Task Plan/)
+  r = await panelUi('garbage', 'pt-BR'); assert.match(textOf(r.app.tree), /Task Plan/)
+  r = await panelUi(undefined, 'pt-BR'); assert.match(textOf(r.app.tree), /Task Plan/)
+})
 
 test('[S-04b] detail mode always starts on Deep and is never persisted (fresh mounts stay Deep)', async () => {
   const e = env(); e.fallbackEditor = editorEl('p')

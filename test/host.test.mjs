@@ -99,6 +99,12 @@ test('tool/call todo_write does NOT mirror (only committed todo/write counts)', 
   const h = harness()
   h.sessionEvent('s1', 'tool/call', { callId: 'c1', name: 'todo_write', arguments: JSON.stringify({ todos: [T('Bogus')] }) })
   assert.equal((await h.get('s1')).json.planId, null)
+  // BR-156: every GET answer carries the served UI strings (locale dicts from locale/*.json)
+  const ui = (await h.get('s1')).json.ui
+  assert.equal(ui.en['spark.tooltip'], 'Enhance prompt (Deep: full context grounding)')
+  assert.equal(ui.pt['spark.tooltip'], 'Aprimorar prompt (Deep: contexto completo)')
+  assert.equal(ui.en['panel.title'], 'Task Plan')
+  assert.equal(ui.pt['panel.title'], 'Plano de Tarefas')
   todoWrite(h, 's1', [T('Real task', 'in_progress')])
   const rows = (await h.get('s1')).json.rows
   assert.deepEqual(rows.map((r) => r.content), ['Real task'])
@@ -216,6 +222,14 @@ test("autoPlan 'always' ignores the smart filter; 'off' disables; hourly cap app
   await capped.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
   for (let i = 0; i < 4; i++) { fakeNow += 6000; userMsg(capped, 's1', LONG + i); await sleep(40) }
   assert.equal(capped.llmCalls.length, 2)
+})
+
+test('BR-85: a 3-char direct message triggers the auto plan (no fixed 8-char floor in the listener)', async () => {
+  const h = harness({ config: { autoPlan: 'always', autoPlanMaxPerHour: 0 } })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000; userMsg(h, 's1', 'sim'); await sleep(40)
+  assert.equal(h.llmCalls.length, 1)
 })
 
 test('auto plan runs one call at a time per session', async () => {
@@ -474,6 +488,7 @@ test('GET since=<stamp> short-circuits; changes bump the stamp', async () => {
   const first = (await h.get('s1')).json
   const same = (await h.get('s1', '&since=' + encodeURIComponent(first.stamp))).json
   assert.equal(same.unchanged, true)
+  assert.equal(same.ui.en['spark.tooltip'], 'Enhance prompt (Deep: full context grounding)')
   await sleep(5)
   todoWrite(h, 's1', [T('A', 'completed')])
   const next = (await h.get('s1', '&since=' + encodeURIComponent(first.stamp))).json

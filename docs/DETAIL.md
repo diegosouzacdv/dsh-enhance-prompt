@@ -23,7 +23,7 @@ Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 - **Time estimates** — `~Xm` per task and a `~Ym` total in the header
 - **Dependency chips** — tasks show `⇠ T1,T2` when they depend on others; blocked tasks render dimmed until their dependencies complete
 - **Auto-correction** — when a tool call (`tool/result` with `isError`) or the agent fails while a live list exists, a `Debug: ...` task is injected (max 3 per plan)
-- **Smart collapse (D/Q)** — in the bottom layout, Quick plans (3–6 macro tasks) start collapsed to the progress bar; Deep plans (5–12 granular tasks) start expanded
+- **Smart collapse (D/Q)** — in the bottom layout, Quick plans (3–5 macro tasks) start collapsed to the progress bar; Deep plans (5–8 granular tasks) start expanded
 - **Smart auto plan** — with the Task Plan toggle ON (the default), a substantial direct prompt gets a small plan-only background call (never for confirmations or while a plan is running; `autoPlan: off` disables it). The `⚡` counter in the panel header shows the tokens these calls used. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
 - **Merge, never replace** — enhancing again adds new tasks to the existing plan; only the model's `todo_write` or the ⌫ button removes tasks
 - **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
@@ -48,7 +48,7 @@ The plugin sends your prompt to the configured LLM with a specialized system pro
 
 ## Context-aware enhancement
 
-In Deep mode the plugin includes the working directory, the session workspace and your recent conversation (last 10 messages by default, each truncated to 800 characters) as context. This helps the AI generate enhancements that reference your actual project.
+In Deep mode the plugin includes the working directory, the session workspace and your recent conversation (last 10 messages by default, truncated to 600 characters, or 300 for older assistant messages) as context. This helps the AI generate enhancements that reference your actual project.
 
 ## Configuration
 
@@ -77,7 +77,7 @@ Toggle between modes using the **D/Q button** in the card next to the ✨ button
 
 ## Undo
 
-Press Ctrl+Z (Cmd+Z on Mac) after enhancement to restore your original prompt.
+Press Ctrl+Z (Cmd+Z on Mac) after enhancement to restore your original prompt. The undo is one-shot (each ✨ replaces the snapshot) and works when the composer exposes the `useInput` hook; in the DOM-fallback mode there is no undo.
 
 ## Limitations
 

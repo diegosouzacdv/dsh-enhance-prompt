@@ -67,7 +67,7 @@ A ativação acontece pelo manifesto `package.json` (`dsh.bundle.patch` + `dsh.c
 
 - `QUICK_SYSTEM_PROMPT` — expansão rápida, sem contexto, 7 regras.
 - `DEEP_SYSTEM_PROMPT` — 15 regras: preservação de intenção, **ancoragem no contexto real** (caminhos/módulos/arquivos), estruturação, critérios de aceite, e **preservação verbatim de erros/warnings** em bloco `## Mensagem Original do Usuário`.
-- `taskListSuffix(quick)` — contrato do bloco `<task_list>`: `id`, `content` (≤12 palavras, mesmo idioma), `weight` 1–5, `estimate` (minutos 1–480), `dependsOn`; Quick → 3–6 macro tasks; Deep → 5–12 granulares.
+- `taskListSuffix(quick)` — contrato do bloco `<task_list>`: `id`, `content` (≤12 palavras, mesmo idioma), `weight` 1–5, `estimate` (minutos 1–480), `dependsOn`; Quick → 3–5 macro tasks; Deep → 5–8 granulares.
 
 ---
 
@@ -106,7 +106,7 @@ Listener único em `ctx.on('session/event', (session, event) => …)`. Formatos 
 
 | Evento | Payload (`event.data`) | Ação |
 |---|---|---|
-| `user/message` | `UserMessage` com `source: { kind }` obrigatório | Prompt direto = `source.kind === 'user'`. Se o toggle está ligado, o texto passa no filtro do `autoPlan` (`smart`: ≥ `autoPlanMinChars`, default 40, piso configurável 8; `always`: sem piso) e o prompt é direto → **auto-plano** (cooldown 5 s/sessão, fire-and-forget). Contexto injetado, lembretes, continuações de goal e mensagens entre agentes também são `user/message`, mas com outro `kind`, e **não** disparam plano |
+| `user/message` | `UserMessage` com `source: { kind }` obrigatório | Prompt direto = `source.kind === 'user'`. Se o toggle está ligado, o texto — **qualquer mensagem direta não vazia, sem piso fixo no listener** — passa no filtro do `autoPlan` (`smart`: ≥ `autoPlanMinChars`, default 40, clamp mínimo de 8 no valor configurado; `always`: sem filtro de tamanho) e o prompt é direto → **auto-plano** (cooldown 5 s/sessão, fire-and-forget). Contexto injetado, lembretes, continuações de goal e mensagens entre agentes também são `user/message`, mas com outro `kind`, e **não** disparam plano |
 | `tool/call` | `{ turn, step, callId, name, arguments: string }` | **Log-only e gravado ANTES da execução.** Serve só para lembrar `callId → name`. Nunca espelha o `todo_write`: a validação ainda não rodou e uma lista rejeitada apareceria como se tivesse sido gravada |
 | `tool/result` | `{ message: { toolCallId, isError? }, error?: { name, code } }` | **Auto-correção**: se `isError` (ou `error`), injeta `Debug: fix failing <tool> call`. Ignora cancelamentos e negações de política (`ABORT`, `DENIED`, `REJECTED`, `CANCEL`, `BLOCKED` no `code`/`name`) e falhas do próprio `todo_write` (o modelo já vê o erro) |
 | `todo/write` | `{ todos: TodoItem[] }` | Snapshot commitado e **autoritativo** (last-write-wins). Único caminho que altera a lista ao vivo |
@@ -115,7 +115,7 @@ Listeners separados: `ctx.on('agent/error', { agent, turn, step, error })` → `
 
 **Lista vazia**: `todo_write({ todos: [] })` é o jeito documentado de o modelo encerrar o rastreio (o lembrete oficial sugere isso). O host guarda `todos: []`, descarta também as tasks planejadas e o painel se esconde. Antes, o painel voltava a mostrar o plano antigo todo pendente.
 
-**Auto-plano** (`autoPlan: smart` por padrão): `autoPlanSkipReason` ignora prompt com menos de `autoPlanMinChars` (40), confirmação (até 8 palavras começando por sim/não/ok/continue/obrigado…; uma frase longa que só começa com "ok" é instrução), linha de comando `/…`, sessão com chamada em andamento, teto `autoPlanMaxPerHour` (30) e plano já ativo (algum todo não concluído; itens `Debug:` automáticos não contam) ou pendente (plano sem lista ao vivo; deixa de bloquear após 30 min). `always` só mantém o filtro de comando, de chamada em andamento e do teto; `off` desliga. A chamada é `enhanceText(text, agent, undefined, autoPlanDetailLevel, true, { kind: 'auto', planOnly: true, maxTokens: autoPlanMaxOutputTokens, provider, model })`: usa o prompt só de plano, contexto Quick por padrão (`autoPlanDetailLevel`), rota opcional mais barata (`autoPlanProvider`/`autoPlanModel`) e faz o mesmo merge do POST. Como o prompt já foi enviado, as instruções chegam ao modelo por um **contexto dinâmico** registrado em `ctx.systemPrompt.context({ name: 'enhance-prompt:task-plan', order: 9000, interpolate: false, text })`. O DSH grava esse contexto como snapshot de usuário durável e só o repete quando o texto muda (cache-safe). O `text(assembleCtx)` devolve a seção `## Task Management` com as **`dueTasks`** da sessão, ou seja, as tasks que um auto-plano acrescentou e o modelo ainda não confirmou com um `todo_write` (o toggle precisa estar ligado); o próximo `todo/write` limpa `dueTasks` e o contexto volta a ser vazio. Um enhance manual não gera `dueTasks` (as instruções já vão no prompt). Isso cobre também planos acrescentados a uma lista ao vivo já concluída, que antes ficavam invisíveis ao modelo. O id da sessão vem de `assembleCtx.agent.session.id` (no DSH 44.7.0 o `AssembleContext` expõe `agent`, não `session`; o código aceita os dois).
+**Auto-plano** (`autoPlan: smart` por padrão): `autoPlanSkipReason` ignora prompt com menos de `autoPlanMinChars` (40), confirmação (até 8 palavras começando por sim/não/ok/continue/obrigado…; uma frase longa que só começa com "ok" é instrução), linha de comando `/…`, sessão com chamada em andamento, teto `autoPlanMaxPerHour` (30) e plano já ativo (algum todo não concluído; itens `Debug:` automáticos não contam) ou pendente (plano sem lista ao vivo; deixa de bloquear após 30 min). `always` só mantém o filtro de comando, de chamada em andamento e do teto; `off` desliga. A chamada é `enhanceText(text, agent, undefined, autoPlanDetailLevel, true, { kind: 'auto', planOnly: true, maxTokens: autoPlanMaxOutputTokens, provider, model })`: usa o prompt só de plano, contexto Quick por padrão (`autoPlanDetailLevel`), rota opcional mais barata (`autoPlanProvider`/`autoPlanModel`) e faz o mesmo merge do POST. **Geração sem tasks é grátis**: uma resposta planOnly vazia ou sem `<task_list>` é descartada sem erro — não registra usage (`usageStats`), não consome o cooldown de 5 s nem o teto por hora, que só são anotados quando a chamada resolve com tasks (erros, aborts e timeouts continuam contando usage, pois os tokens foram gastos). Como o prompt já foi enviado, as instruções chegam ao modelo por um **contexto dinâmico** registrado em `ctx.systemPrompt.context({ name: 'enhance-prompt:task-plan', order: 9000, interpolate: false, text })`. O DSH grava esse contexto como snapshot de usuário durável e só o repete quando o texto muda (cache-safe). O `text(assembleCtx)` devolve a seção `## Task Management` com as **`dueTasks`** da sessão, ou seja, as tasks que um auto-plano acrescentou e o modelo ainda não confirmou com um `todo_write` (o toggle precisa estar ligado); o próximo `todo/write` limpa `dueTasks` e o contexto volta a ser vazio. Um enhance manual não gera `dueTasks` (as instruções já vão no prompt). Isso cobre também planos acrescentados a uma lista ao vivo já concluída, que antes ficavam invisíveis ao modelo. O id da sessão vem de `assembleCtx.agent.session.id` (no DSH 44.7.0 o `AssembleContext` expõe `agent`, não `session`; o código aceita os dois).
 
 **Preferência do toggle**: o client envia `PATCH` ao montar o painel e a cada clique; o default no client é ON (`localStorage` ausente = ligado), então na prática toda sessão com painel montado começa com auto-plano ativo.
 
@@ -173,10 +173,10 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 | Método | Entrada | Saída | Notas |
 |---|---|---|---|
 | `POST` | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` | 415 (content-type), 413 (>100 KB), 400 (JSON inválido/texto vazio), 409 (sem sessão), **500** para qualquer falha de `enhanceText` (inclui rate limit, timeout e modelo ausente, com a mensagem em `error`; não existe 429). Sem `sessionId` válido, cai no último agente de `agents.list()` |
-| `GET` | `?session=<id>&since=<stamp>?` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true }`. Na primeira chamada de cada sessão reconcilia com o log. `Cache-Control: no-store` |
+| `GET` | `?session=<id>&since=<stamp>?&ui=1` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel, ui }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true, ui }`. Na primeira chamada de cada sessão reconcilia com o log. As três respostas GET (sem-árvore, `unchanged` e completa) carregam `ui: { en, pt }` — os dicionários `ui.*` dos locales do pacote, lidos no `apply()`. `Cache-Control: no-store` |
 | `PATCH` | `{ sessionId, taskPlan }` | `{ ok }` | Alimenta o auto-plano. 400 em JSON inválido; sem validação de content-type nem de tamanho |
 | `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes e cancela agente + subagentes (best-effort) |
-| `OPTIONS` | — | 204 | Preflight CORS |
+| `OPTIONS` | — | 204 | Preflight (mesma origem, sem headers CORS) |
 
 **Segurança da rota**: o handler recebe o `peer` (`PeerScope`) como terceiro parâmetro. O `Principal` base só tem `{ kind: 'owner' }` e é extensível por outros plugins, então qualquer `principal.kind` diferente de `owner` recebe **403** (falha fechada). A rota não declara `auth`, logo vale o padrão `required` do `dsh-host-webserver`; por ser de mesma origem, o plugin **não envia headers CORS** (o `*` anterior era desnecessário). Uma sessão roda um aprimoramento manual por vez (erro `An enhancement is already running for this session`).
 
@@ -219,6 +219,10 @@ Zero cores hardcoded. Mapeamento:
 | Erro / ⌫ / auto-debug | `--dsw-alias-state-error-primary` |
 
 Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
+
+### Strings de UI dinâmicas (BR-156)
+
+O client não tem strings compiladas para o tooltip do ✨ nem para o título do painel: elas vêm dos locales servidos pela rota. No mount do card, **um** `GET ?ui=1` por `sessionId` lê `data.ui[locale]`, onde `localeId()` mapeia idiomas `pt*` do `navigator.language` para `pt` e qualquer outro para `en`; só dicionários com `spark.tooltip` string são aplicados (`uiStrings`), e falha de rede, resposta não-JSON, `ui` ausente ou chave não-string **mantêm as strings embutidas** (também usadas como base do título composto com os sufixos de uso/cancelamento). A resposta tardia após o unmount é descartada por guard `stopped`. O painel não faz fetch próprio: consome `data.ui` do poll GET (`panel.title`), mantendo `Task Plan` quando a `ui` não serve dicionário válido para o idioma.
 
 ### Preferências do client (`localStorage`)
 
@@ -291,13 +295,18 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | 28 | `inputActions.setDraft` remove chips de referência; o `textContent` do DOM não é o rascunho semântico | `useInput` + confirmação quando há chips |
 | 29 | Rota sem checagem de principal e com `Access-Control-Allow-Origin: *` | 403 para quem não é `owner`; sem CORS |
 | 30 | O erro do LLM vem em `chunk.reason.failure` (DSH 44), não em `chunk.failure`: falhas reais (chave inválida, limite de contexto) viravam "resposta vazia" | Lê `reason.failure` (e `chunk.failure` legado); `aborted` só é erro quando não fomos nós |
-| 31 | Com o teto de saída, a resposta pode terminar no meio do `<task_list>` e a metade do JSON ia para o rascunho | `parseTaskList` remove todos os blocos e qualquer bloco pendurado; `truncated` avisa o usuário |
+| 31 | Com o teto de saída, a resposta pode terminar no meio do `<task_list>` e a metade do JSON ia para o rascunho | `parseTaskList` remove todos os blocos e qualquer bloco pendurado; `truncated` avisa o usuário. O aviso é **persistente** (não usa o timer de 5 s do erro) e é limpo no início da próxima chamada do ✨ |
 | 32 | `⌫` e o próximo poll: `reconcileFromLog` ressuscitava a lista limpa a partir do log | `DELETE` marca a sessão como já reconciliada |
 | 33 | Plano acrescentado depois que o anterior terminou ficava invisível ao modelo (`source === 'live'` calava o contexto) | `dueTasks` por sessão, limpas pelo próximo `todo/write` |
 | 34 | O resultado do ✨ sobrescrevia o que o usuário digitou durante a espera | O client compara o rascunho atual com o enviado, confirma e descarta se a fase não é `plain` |
 | 35 | Instruções que começam com "ok"/"pode"/"vai" eram tratadas como confirmação; um item `Debug:` pendente travava o auto-plano | Confirmação = até 8 palavras; Debug automático não conta |
 | 37 | Kill forçado dentro da janela de 500 ms perdia o último `todo/write`; perfil novo sem diretório não persistia nada (falha silenciosa); duas instâncias no mesmo profile sobrescreviam uma à outra | `todo/write`/plano gravam na hora; `mkdirSync` recursivo; merge ao salvar (`mergeWithDisk`) sob trava de arquivo e tmp único por processo |
 | 36 | `since=<stamp>` escondia mudanças só de uso (⚡ parado) e o POST aceitava corpo `null`/`{"text":5}` com 500 | O stamp inclui o uso; corpo inválido = 400; PATCH também tem teto de 100 KB |
+| 38 | Sem card mensurável (`dock` ausente/largura 0) o rodapé herdava `90%` de nada, deformando o painel | Fallback do rodapé = `100%` da largura do dock (BR-135) |
+| 39 | Erros comuns sumiam em 5 s, mas o aviso de truncamento também sumia — o usuário não entendia por que o prompt veio cortado | Estado `warn` separado do `error` efêmero: aviso persiste até a próxima chamada do ✨ (BR-147) |
+| 40 | Depois do ✨ não havia volta: só Ctrl+Z nativo do editor (que não restaura o `setDraft`) | Undo próprio: snapshot do rascunho pré-✨ + listener `document` `keydown` (Ctrl/Cmd+Z, sem Shift, one-shot, só no modo bridged com `setDraft`); novo ✨ substitui o snapshot (BR-154) |
+| 41 | Tooltip do ✨ e título do painel eram apenas em inglês, embora o pacote já shipasse locales | Locales servidos na rota (`ui: { en, pt }`), consumidos via `GET ?ui=1` (card) e no poll (painel), com fallback embutido (BR-156) |
+| 42 | `window.confirm` que lança: apagar o plano tratava como cancelado, mas chips/substituição tratavam como confirmado — assimetria aparente | Deliberada: ação destrutiva falha fechada (o ⌫ nunca apaga por acidente); substituição é não-destrutiva (o original fica na mensagem e é desfazível com Ctrl+Z), então falha aberta para não travar o fluxo (S-3) |
 
 ---
 
@@ -309,10 +318,10 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 | Body HTTP máx. | 100 KB (413) |
 | Timeout LLM | 120 s |
 | Rate limit (aprimoramento manual) | 1 req / 3 s, **global** (variável de módulo, não por sessão); auto-plano ignora |
-| Auto-plano | cooldown 5 s/sessão; `smart`: texto ≥ `autoPlanMinChars` (default 40, piso 8) · `always`: sem piso |
+| Auto-plano | cooldown 5 s/sessão; `smart`: texto ≥ `autoPlanMinChars` (default 40, clamp mínimo de 8) · `always`: sem filtro de tamanho · geração sem tasks é grátis (não conta usage/cooldown/teto) |
 | Geração do LLM (`parseTaskList`) | ≤ 30 tasks, `content` ≤ 300 chars, ≤ 5 `dependsOn` por task |
 | Content-Type | `application/json` obrigatório (415) |
-| CORS | `Allow-Origin: *`, métodos `GET, POST, PATCH, DELETE, OPTIONS` |
+| CORS | nenhum header CORS é enviado (rota same-origin); métodos aceitos: `GET, POST, PATCH, DELETE, OPTIONS` |
 | Tasks por plano / todos ao vivo / linhas compostas | 10.000 cada (`MAX_TASKS`; mantém as mais recentes) |
 | Profundidade de subagentes / vínculos | 10.000 / 10.000 (`MAX_DEPTH`) |
 | Auto-debug tasks | máx. 3 por plano |
