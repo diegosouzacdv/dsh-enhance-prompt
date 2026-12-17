@@ -53,6 +53,7 @@ function makeStream2(tagOrChunks) {
         if (c.t === 'delta') yield { type: 'text-delta', text: c.text }
         else if (c.t === 'usage') yield { type: 'usage', usage: { inputTokens: c.in || 0, outputTokens: c.out || 0, reasoningTokens: c.rt || 0 } }
         else if (c.t === 'finish') yield { type: 'finish', reason: c.reason, failure: c.failure }
+        else if (c.t === 'failure') throw new Error(c.message || 'stream failure')
       }
       return
     }
