@@ -232,15 +232,15 @@ Todas as rotas ficam em `/plugin/enhance-prompt`:
 
 | Método | Finalidade | Body / Query | Resposta |
 |---|---|---|---|
-| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados; `usage` = tokens reportados pelo provedor nesta chamada) |
+| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados; `usage` = tokens reportados pelo provedor nesta chamada) |
 | `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = lista composta com sub-tasks de subagentes e `depth`), `{ unchanged: true }` quando `since` confere, ou `{ planId: null, tasks: [], todos: null, rows: [] }` quando não há plano |
 | `PATCH` | Reporta a preferência do toggle | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Limpa o plano da sessão + para o agente (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (também limpa e cancela subagentes) |
 | `OPTIONS` | Preflight (mesma origem, sem headers CORS) | — | `204` |
 
-Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido ou texto vazio, `409` sem sessão ativa, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
+Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido/texto vazio ou `sessionId` ausente/inválido, `404` `sessionId` desconhecido enquanto há outras sessões vivas, `409` se não existe nenhuma sessão viva, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
 
-Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` usa o agente mais recente quando o `sessionId` é desconhecido; o `GET` nunca faz esse fallback.
+Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` exige um `sessionId` vivo e explícito; nunca usa a sessão de outro agente (nem o mais recente).
 
 ---
 
@@ -413,9 +413,15 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 # Após editar index.js (Host): reinicie o app (cache ESM)
 # Após editar client.js (Client): F5
 
-# Testes do Host (contexto Cordis simulado, sem precisar do DSH)
-node --test test/host.test.mjs
+# Suíte completa: unitários de host/client + todas as suítes de sistema (sem DSH)
+npm test
+# As duas grandes suítes geradas isoladas (enhance + taskplan)
+npm run test:system
+# A mesma suíte com a tabela de cobertura (index.js e client.js em 100%)
+npm run coverage
 ```
+
+O CI (`.github/workflows/ci.yml`) roda `npm test` e `npm run coverage` em Node 24 para pushes, pull requests e execução manual.
 
 ## Publicação
 

@@ -232,15 +232,15 @@ All routes live under `/plugin/enhance-prompt`:
 
 | Method | Purpose | Body / Query | Response |
 |---|---|---|---|
-| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used; `usage` = provider-reported tokens of this call) |
+| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used; `usage` = provider-reported tokens of this call) |
 | `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = composed list with subagent sub-tasks and `depth`), `{ unchanged: true }` when `since` matches, or `{ planId: null, tasks: [], todos: null, rows: [] }` when there is no plan |
 | `PATCH` | Report the Task Plan toggle preference | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (also clears and cancels subagents) |
 | `OPTIONS` | Preflight (same-origin, no CORS headers) | — | `204` |
 
-Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON or empty text, `409` no active session, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
+Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON/empty text or missing/invalid `sessionId`, `404` unknown `sessionId` while other sessions live, `409` no live session at all, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
 
-Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` falls back to the most recent agent when `sessionId` is unknown; `GET` never falls back.
+Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` requires an explicit live `sessionId`; it never uses another (or the most recent) agent's session.
 
 ---
 
@@ -415,11 +415,15 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 # After editing index.js (Host): restart the app (ESM cache)
 # After editing client.js (Client): F5
 
-# Host + client tests (fake Cordis context / fake DOM, no DSH needed)
+# Full suite: host/client unit tests + all system suites (no DSH needed)
 npm test
+# The two large generated suites alone (enhance + taskplan)
+npm run test:system
 # Same, with the coverage table (index.js and client.js are at 100%)
 npm run coverage
 ```
+
+CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run coverage` on Node 24 for pushes, pull requests and manual dispatch.
 
 ## Publishing
 
