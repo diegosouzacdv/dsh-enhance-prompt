@@ -1144,3 +1144,40 @@ test('panel: a host panel:off stops polling after the option is observed', async
   assert.equal(e.fetchCalls.filter((c) => !c.method).length, n, 'no polling after panel:off is learned')
   app.unmount()
 })
+
+test('panel: every actionable label exposes a hover title and the stats legend is localized (aria-labels unchanged)', async () => {
+  const rows = [row({ id: 'T1', content: 'Build', status: 'completed', weight: 1, estimate: 5 }), row({ id: 'T2', content: 'Test', status: 'pending', weight: 1, estimate: 10 })]
+  const { app } = await panelWith(planState({ rows }))
+  const labelled = findAll(app.tree, (n) => typeof n.props['aria-label'] === 'string')
+  const labels = labelled.map((n) => n.props['aria-label']).sort()
+  assert.deepEqual(labels, ['clear', 'close', 'export-json', 'export-md', 'layout', 'toggle'], 'internal aria-label ids stay unchanged')
+  for (const n of labelled) {
+    assert.equal(typeof n.props.title, 'string', 'title for ' + n.props['aria-label'])
+    assert.ok(n.props.title.trim().length > 0, 'non-empty title for ' + n.props['aria-label'])
+  }
+  assert.match(byLabel(app.tree, 'clear').props.title, /Clear all tasks/)
+  assert.match(byLabel(app.tree, 'export-md').props.title, /Markdown/)
+  assert.match(byLabel(app.tree, 'toggle').props.title, /Collapse task list/)
+  // Stats label (screenshot: "2/8+1 · 21% · ~380m") and the progress bar carry the legend tooltip.
+  const stats = findAll(app.tree, (n) => n.tag === 'span' && /^\d+\/\d+.*·/.test(textOf(n)))
+  assert.equal(stats.length, 1)
+  assert.match(stats[0].props.title, /Legend: completed\/planned \(\+ in progress\) · weighted progress · time estimate \(minutes\)/)
+  const bar = findAll(app.tree, (n) => n.tag === 'div' && typeof n.props.title === 'string' && /Legend:/.test(n.props.title))
+  assert.ok(bar.length >= 1, 'the progress bar has the same legend title')
+  const header = findAll(app.tree, (n) => n.props.style && n.props.style.cursor === 'pointer' && n.props.onClick)[0]
+  assert.match(header.props.title, /Collapse task list/)
+  assert.equal(findAll(app.tree, (n) => n.props.title === 'LIVE' || /actual todo_write calls/.test(String(n.props.title))).length, 1, 'LIVE badge has a title')
+  // Collapsed: toggle and header titles flip, aria-label stays 'toggle'
+  byLabel(app.tree, 'toggle').props.onClick(evt()); await settle()
+  assert.equal(byLabel(app.tree, 'toggle').props['aria-label'], 'toggle')
+  assert.match(byLabel(app.tree, 'toggle').props.title, /Expand task list/)
+})
+
+test('panel: hover titles follow the served Portuguese dictionary', async () => {
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8')).ui
+  const { app } = await panelWith(planState({ ui: { en: pt, pt } }))
+  assert.equal(byLabel(app.tree, 'clear').props.title, 'Apagar todas as tasks e parar o agente (pede confirmação)')
+  assert.equal(byLabel(app.tree, 'export-md').props.title, 'Exportar log de tarefas como Markdown')
+  const stats = findAll(app.tree, (n) => n.tag === 'span' && /^\d+\/\d+.*·/.test(textOf(n)))
+  assert.match(stats[0].props.title, /^Legenda: concluídas\/planejadas/)
+})

@@ -665,6 +665,10 @@ window.__ModuleLoader__.load({
           }
           var visibleRows = rows.length > MAX_RENDER ? rows.slice(winStart, winStart + MAX_RENDER) : rows;
           var hiddenCount = rows.length - visibleRows.length;
+          var statsTitle = uiText(servedUi, 'panel.statsTitle', 'Legend: completed/planned (+ in progress) · weighted progress · time estimate (minutes)');
+          var toggleTitle = expanded ? uiText(servedUi, 'panel.collapse', 'Collapse task list') : uiText(servedUi, 'panel.expand', 'Expand task list');
+          var liveTitle = uiText(servedUi, 'panel.liveTitle', "Statuses come from the model's actual todo_write calls");
+          var planTitle = uiText(servedUi, 'panel.planTitle', 'Generated plan, not yet tracked by the model');
 
           var panel = h('div', { style: panelStyle },
             // Header
@@ -677,19 +681,20 @@ window.__ModuleLoader__.load({
               // (flex: 1) fills the remaining width, so there is nothing to centre there.
               style: { display: 'flex', alignItems: 'center', flexWrap: isSide ? 'wrap' : 'nowrap', rowGap: isSide ? 6 : 0, gap: 9, justifyContent: isSide ? 'center' : 'flex-start', padding: '10px 14px', cursor: 'pointer', flexShrink: 0 },
               onClick: function() { setExpandedOverride(!expanded); },
+              title: toggleTitle,
             },
               h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'var(--dsw-alias-state-warn-primary)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent))', flexShrink: 0 } },
                 h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent)' })),
               h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, uiText(servedUi, 'panel.title', 'Task Plan')),
               isLive
-                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
+                ? h('span', { title: liveTitle, style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
                     h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
                     'LIVE')
-                : h('span', { style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
+                : h('span', { title: planTitle, style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
               // Expand/collapse — alone on the left side
-              iconBtn('toggle', expanded ? uiText(servedUi, 'panel.collapse', 'Collapse task list') : uiText(servedUi, 'panel.expand', 'Expand task list'), function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
+              iconBtn('toggle', toggleTitle, function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
               // Weighted progress bar
-              h('div', { style: { flex: 1, height: 10, borderRadius: 5, background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent)', overflow: 'hidden', minWidth: 40 } },
+              h('div', { title: statsTitle, style: { flex: 1, height: 10, borderRadius: 5, background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent)', overflow: 'hidden', minWidth: 40 } },
                 h('div', { style: {
                   width: pct + '%', height: '100%', borderRadius: 5,
                   background: allDone
@@ -700,7 +705,7 @@ window.__ModuleLoader__.load({
                     : '0 0 5px color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, transparent)',
                   transition: 'width 0.5s ease',
                 } })),
-              h('span', { style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
+              h('span', { title: statsTitle, style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
               state.usage && state.usage.calls
                 ? h('span', {
