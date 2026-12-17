@@ -1386,6 +1386,8 @@ test('[B5] package.json declares the supported DSH and Node ranges', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.engines.dsh, '^0.3.0-rc.3', 'the range starts at the runtime version verified by cordis_inspect')
   assert.equal(pkg.engines.node, '>=20.3', 'AbortSignal.any is used by the host')
+  assert.equal(pkg.repository.url, 'git+https://github.com/diegosouzacdv/dsh-enhance-prompt.git',
+    'the npm-normalized repository URL, so npm publish --dry-run no longer rewrites it ("npm pkg fix")')
 })
 
 test('[v1.8.2] market-index.json follows the format-1 rules the DSH market validates before listing anything', () => {

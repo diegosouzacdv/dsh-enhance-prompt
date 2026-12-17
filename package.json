@@ -7,7 +7,7 @@
   "author": "Diego Souza <diegosouzacdv>",
   "repository": {
     "type": "git",
-    "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt.git"
+    "url": "git+https://github.com/diegosouzacdv/dsh-enhance-prompt.git"
   },
   "homepage": "https://github.com/diegosouzacdv/dsh-enhance-prompt",
   "keywords": [
