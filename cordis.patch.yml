@@ -6,4 +6,6 @@
 - insert:
     - id: enhance-prompt
       name: '@diegosouzacdv/dsh-enhance-prompt'
+      # UI options (all optional): `panel: off` hides the Task Plan panel;
+      # `hideNativeTodoCard: false` keeps DSH's own todo_write card while the panel is on.
       config: {}

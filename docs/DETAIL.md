@@ -27,6 +27,7 @@ Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 - **Smart auto plan** — with the Task Plan toggle ON (the default), a substantial direct prompt gets a small plan-only background call (never for confirmations or while a plan is running; `autoPlan: off` disables it). The `⚡` counter in the panel header shows the tokens these calls used. The sent prompt is not modified: the instructions reach the model as dynamic context until it starts tracking with `todo_write` (the panel shows `PLAN` until then)
 - **Works in any preset** — presets without DSH's todo tool (e.g. `minimal`) get a plugin-provided `todo_write` with the same schema and events, and sessions whose persona is marked complete (prompt contexts dropped) receive the plan directly in the agent's inbox. Setup: one extra `shimOnly` row for the preset in the profile patch (see the README)
 - **Merge, never replace** — enhancing again adds new tasks to the existing plan; only the model's `todo_write` or the ⌫ button removes tasks. A ✨ repeated before you send re-rolls the unsent plan instead of stacking a second one
+- **One list, not two** — while the Task Plan is on, DSH's own `todo_write` checklist card is hidden from the conversation (the panel already shows that list); switch the Task Plan off and the card comes back at once, or keep it always with `hideNativeTodoCard: false`
 - **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
 - **5 panel positions, resizable** — below the input, or floating left/right × top/bottom (persisted; the side cards wrap their header so no button is ever clipped, and the wrapped line is centred). Drag the corner or the free edges of a floating panel to resize it: viewport-clamped, saved in `localStorage`, shared by the four floating positions; double-click a handle for the default size
 - **Subagent hierarchy** — a subagent's tasks appear as sub-tasks of the parent's active task, recursively (up to 10,000 levels / rows)
@@ -67,7 +68,8 @@ Edit the plugin's config in `cordis.patch.yml`:
 | `reasoningEffort` | string | `lowest` | Reasoning effort of the plugin's calls (`default` leaves the model's own) |
 | `maxOutputTokens` | number | `4096` | Output cap of enhancements (auto plans: `autoPlanMaxOutputTokens`, 1536) |
 | `maxContextChars` | number | `4000` | Character budget of the Deep conversation context |
-| `panel` | string | `on` | `off` hides the Task Plan panel |
+| `panel` | string | `on` | `off` hides the Task Plan panel (DSH's own `todo_write` card stays visible) |
+| `hideNativeTodoCard` | boolean | `true` | While the Task Plan panel is on, hide DSH's own `todo_write` checklist card from the conversation |
 
 ### Detail Levels
 

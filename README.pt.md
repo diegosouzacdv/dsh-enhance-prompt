@@ -122,7 +122,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 |---|---|
 | **D / Q** | Alterna modo Deep ↔ Quick (não persistido: sempre começa em Deep) |
 | **✨** | Aprimora o rascunho atual (spinner enquanto trabalha; clique de novo para cancelar) |
-| **✓ (checklist)** | Task Plan ligado (verde) / desligado (cinza) — persistido no `localStorage`, padrão ligado. Desligado esconde o painel e volta ao comportamento clássico só-aprimorar |
+| **✓ (checklist)** | Task Plan ligado (verde) / desligado (cinza) — persistido no `localStorage`, padrão ligado. Desligado esconde o painel e volta ao comportamento clássico só-aprimorar. Ligado, o cartão de checklist nativo do `todo_write` do DSH some da conversa (o painel já mostra essa lista); desligado, o cartão volta na hora — opção `hideNativeTodoCard` |
 
 ### Painel Task Plan
 
@@ -288,11 +288,14 @@ Edite o `config` do plugin no `cordis.patch.yml` do seu profile:
 | `maxOutputTokens` / `autoPlanMaxOutputTokens` | `number` | `4096` / `1536` | Tetos de saída (nunca acima do teto padrão do próprio modelo) |
 | `maxContextChars` | `number` | `4000` | Orçamento de caracteres do contexto de conversa no Deep; as mensagens mais antigas saem primeiro |
 | `temperature` | `number` | não definido | Temperatura opcional |
-| `panel` | `string` | `"on"` | `off` esconde o painel Task Plan (o painel de todos nativo do DSH não é afetado) |
+| `panel` | `string` | `"on"` | `off` esconde o painel Task Plan (o cartão nativo do `todo_write` do DSH continua visível) |
+| `hideNativeTodoCard` | `boolean` | `true` | Com o painel Task Plan ligado, esconde da conversa o cartão de checklist nativo do `todo_write` do DSH — o painel já mostra essa lista, com progresso, sub-tasks e uso. `false` mantém o cartão. Desligar o Task Plan traz o cartão de volta na hora |
 
 O `cordis.patch.yml` que acompanha o plugin registra-o com `config: {}` vazio, então valem todos os padrões até você editá-lo.
 
 Preferências do client ficam no `localStorage` do navegador: `dsh-enhance-prompt-taskplan` (toggle), `dsh-enhance-prompt-task-layout` (posição do painel) e `dsh-enhance-prompt-task-size` (`{"width","height"}` dos painéis flutuantes, gravado ao redimensionar; ausente = padrão). O toggle também é reportado ao Host por sessão e persistido em `enhance-prompt-state.json`.
+
+**Cartão nativo do `todo_write`:** cada chamada `todo_write` faz o DSH desenhar um cartão de checklist na conversa. Com o Task Plan ligado, esse cartão é uma segunda cópia do que o painel mostra, então o plugin o esconde (uma visão keyed no slot `tool.call.toolview` registrada abaixo da nativa do DSH, descartada no instante em que o Task Plan é desligado — sem recarregar a página). Ele só é escondido enquanto o painel pode substituí-lo: `hideNativeTodoCard: false` ou `panel: off` mantém o cartão, e o ✓ desligado o mostra de novo.
 
 ---
 

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **DSH's own `todo_write` card is hidden while the Task Plan panel is on** — every `todo_write` call made DSH draw a checklist card in the conversation, a second and poorer copy of what the panel shows (no progress, sub-tasks or usage), and neither DSH's todo tool nor its tool UI has an option to hide it. The plugin now shadows it: `tool.call.toolview` is a keyed slot where entries for the same key coexist by `priority` and the lowest live one renders, so a view registered under the shipped one (`priority: -1`) replaces it, and dropping the registration puts DSH's card back — the card follows the Task Plan toggle at once, with no reload. It is hidden only while the panel can replace it: the new option `hideNativeTodoCard: false` keeps the card, and `panel: off` keeps it too. The option reaches the Client with the plugin row config and, as a safety net, on every GET answer (`hideNativeTodoCard`, next to `panel`). Should another plugin already shadow `todo_write` at the same priority, the slots service refuses the registration naming the occupant: the plugin warns once on the console and leaves the native card alone (BR-159)
+
+### Docs
+- README (en/pt) and DETAIL: the `hideNativeTodoCard` option and what the ✓ toggle now does to DSH's card
+- TECHNICAL: the keyed-slot shadow (priority rule, same-priority error), the Client-side option flow, the GET options and a new pitfall
+- `cordis.patch.yml`: the two UI options in the config comment
+
+### Tests
+- 9 new tests — 4 Client scenarios (the shadow registered under the shipped view and dropped/restored by the toggle without a reload; `hideNativeTodoCard: false`, `panel: off` and a Task Plan that starts off; the GET payload correcting the options; a refused registration reported once), 1 host test (the option on every GET shape) and 4 system-test TCs (BR-159: happy, fail, boundary, invalid). `npm test` now runs 1095 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+
 ## [1.8.2] - 2026-12-17
 
 ### Fixed

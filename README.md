@@ -122,7 +122,7 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 |---|---|
 | **D / Q** | Toggle Deep ↔ Quick enhancement mode (not persisted: always starts on Deep) |
 | **✨** | Enhance the current draft (spinner while working; click again to cancel) |
-| **✓ (checklist)** | Task Plan ON (green) / OFF (gray) — persisted in `localStorage`, default ON. OFF hides the panel and gives classic enhance-only behavior |
+| **✓ (checklist)** | Task Plan ON (green) / OFF (gray) — persisted in `localStorage`, default ON. OFF hides the panel and gives classic enhance-only behavior. While ON, DSH's own `todo_write` checklist card is hidden from the conversation (the panel shows that list); OFF brings the card back at once — option `hideNativeTodoCard` |
 
 ### Task Plan panel
 
@@ -288,11 +288,14 @@ Edit the plugin's `config` in your profile's `cordis.patch.yml`:
 | `maxOutputTokens` / `autoPlanMaxOutputTokens` | `number` | `4096` / `1536` | Output caps (never above the model's own default cap) |
 | `maxContextChars` | `number` | `4000` | Character budget of the Deep conversation context; oldest messages are dropped first |
 | `temperature` | `number` | unset | Optional sampling temperature |
-| `panel` | `string` | `"on"` | `off` hides the Task Plan panel (DSH's native todo panel is unaffected) |
+| `panel` | `string` | `"on"` | `off` hides the Task Plan panel (DSH's own `todo_write` card stays visible) |
+| `hideNativeTodoCard` | `boolean` | `true` | While the Task Plan panel is on, hide DSH's own `todo_write` checklist card from the conversation — the panel already shows that list, with progress, sub-tasks and usage. `false` keeps the card. Switching the Task Plan off brings the card back at once |
 
 The shipped `cordis.patch.yml` registers the plugin with an empty `config: {}`, so all defaults apply until you edit it.
 
 Client-side preferences are stored in the browser's `localStorage`: `dsh-enhance-prompt-taskplan` (toggle), `dsh-enhance-prompt-task-layout` (panel position) and `dsh-enhance-prompt-task-size` (`{"width","height"}` of the floating panels, written on resize; absent = default). The toggle is also reported to the Host per session and persisted in `enhance-prompt-state.json`.
+
+**Native `todo_write` card:** every `todo_write` call makes DSH draw a checklist card in the conversation. With the Task Plan on, that card is a second copy of what the panel shows, so the plugin hides it (a keyed view on the `tool.call.toolview` slot registered under DSH's own, dropped the moment the Task Plan goes off — no reload). It is hidden only while the panel can replace it: `hideNativeTodoCard: false` or `panel: off` keeps the card, and the ✓ toggle OFF shows it again.
 
 ---
 
