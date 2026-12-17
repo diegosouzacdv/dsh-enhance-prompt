@@ -1416,3 +1416,40 @@ test('[v1.8.2] market-index.json follows the format-1 rules the DSH market valid
     }
   }
 })
+
+test('[B6] swallowed bookkeeping failures leave an actionable console.warn', async () => {
+  const warns = []
+  const realWarn = console.warn
+  console.warn = (...args) => warns.push(args.map(String).join(' '))
+  try {
+    // session/event handler: a getter throws while the event is being folded
+    const feed = harness()
+    feed.addAgent('s1')
+    feed.sessionEvent('s1', 'todo/write', { get todos() { throw new Error('feed boom') } })
+    assert.ok(warns.some((w) => w.includes('session event handler failed') && w.includes('todo/write') && w.includes('feed boom')))
+
+    // workspace context builder
+    const ws = harness()
+    ws.addAgent('s1')
+    ws.ctx.workingDirectory.get = () => { throw new Error('cwd boom') }
+    assert.equal((await ws.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1', detailLevel: 'deep' })).status, 200)
+    assert.ok(warns.some((w) => w.includes('workspace context build failed') && w.includes('cwd boom')))
+
+    // conversation context builder
+    const conv = harness({ sessions: { s1: { deriveMessages: () => { throw new Error('conv boom') } } } })
+    conv.addAgent('s1')
+    assert.equal((await conv.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1', detailLevel: 'deep' })).status, 200)
+    assert.ok(warns.some((w) => w.includes('conversation context build failed') && w.includes('conv boom')))
+
+    // auto-plan inner async catch
+    const auto = harness({ stream: () => (async function* () { throw new Error('auto boom') })() })
+    auto.addAgent('s1')
+    await auto.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+    fakeNow += 6000
+    userMsg(auto, 's1', LONG + ' with extra context for the automatic plan')
+    await sleep(30)
+    assert.ok(warns.some((w) => w.includes('auto plan failed') && w.includes('auto boom')))
+  } finally {
+    console.warn = realWarn
+  }
+})

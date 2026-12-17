@@ -1058,13 +1058,17 @@ export function apply(ctx, config) {
           times.push(nowTs)
           autoPlanTimes.set(sid, times)
           storePlan(sid, result.tasks, autoPlanDetail, { instructed: false, keepRev: true })
-        } catch {
-          // Auto-generation must never surface errors to the user.
+        } catch (err) {
+          // Auto-generation never surfaces errors to the user, but the cause is not
+          // swallowed: it must be visible to diagnosis in the host log.
+          console.warn('[enhance-prompt] auto plan failed' + (sid ? ' for ' + sid : '') + ':', err?.message || String(err))
         } finally {
           autoPlanInFlight.delete(sid)
         }
       })()
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.warn('[enhance-prompt] auto plan scheduling failed:', err?.message || String(err))
+    }
   }
 
   /**
@@ -1389,8 +1393,10 @@ export function apply(ctx, config) {
         if (event.type === 'todo/write') {
           foldTodosInto(sid, event.data?.todos)
         }
-      } catch {
-        // Never break the session feed because of panel bookkeeping.
+      } catch (err) {
+        // Never break the session feed because of panel bookkeeping — but never
+        // lose the cause either (the event type makes the warning actionable).
+        console.warn('[enhance-prompt] session event handler failed' + (event?.type ? ' (' + event.type + ')' : '') + ':', err?.message || String(err))
       }
     })
     if (typeof off === 'function') disposeEventListener = off
@@ -2204,7 +2210,8 @@ function buildWorkspaceContext(workingDirectory, agent) {
 
     if (parts.length === 0) return ''
     return `## Workspace\n${parts.join('\n')}`
-  } catch {
+  } catch (err) {
+    console.warn('[enhance-prompt] workspace context build failed:', err?.message || String(err))
     return ''
   }
 }
@@ -2285,7 +2292,8 @@ function buildConversationContext(agent, maxMessages, maxChars) {
       while (parts.length > 1 && total > maxChars) { total -= parts[0].length; parts = parts.slice(1) }
     }
     return { text: `## Recent Conversation\n${parts.join('\n\n')}`, count: parts.length }
-  } catch {
+  } catch (err) {
+    console.warn('[enhance-prompt] conversation context build failed:', err?.message || String(err))
     return { text: '', count: 0 }
   }
 }
