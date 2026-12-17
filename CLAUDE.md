@@ -35,7 +35,7 @@ No env file and no local services. The host reads `DSH_PROFILE_DIR` (or `DSH_PRO
 
 | Check | Command | Notes |
 |---|---|---|
-| test | `npm test` | 1095 tests, ~60 s (6 files run sequentially; DSH tool peers resolved by `test/shims/register.mjs`) |
+| test | `npm test` | 1574 tests, ~1–2 min (9 files; DSH tool peers resolved by `test/shims/register.mjs`) |
 | coverage | `npm run coverage` | must stay at 100% lines/branches/functions for `index.js` and `client.js` |
 
 Single test: `node --test --test-name-pattern="<name>" test/coverage.test.mjs`
@@ -105,6 +105,7 @@ Two halves, per the DSH bundle model:
 - **v1.8.1 Shim deployment fixes** — done (bundle-first peer resolution, preset-scope `shimOnly` instance, `ctx.inject` boot timing, mount diagnostics)
 - **v1.8.2 Unsent-plan supersede** — done (a ✨ repeated before sending re-rolls the previous plan instead of stacking a second one)
 - **v1.9.0 Native `todo_write` card hidden** — done (while the Task Plan is on, DSH's own checklist card is shadowed through the keyed slot `tool.call.toolview` at `priority: -1`; `hideNativeTodoCard: false` and `panel: off` keep it)
+- **v1.10.0 Audit hardening** — done (durable Clear with a SHA-256 prefix digest, GET read-through of another process's saved state, client hardening, required POST `sessionId`, CI workflow and release guard)
 
 > **Full details:** `.agents/reference/state/completed-features.md`
 

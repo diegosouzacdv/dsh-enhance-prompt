@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.10.0] - 2026-12-17
 
 ### Fixed
 - **A ⌫ Clear now stays cleared after a restart** — the session log still held the old `todo/write` snapshots, so the first GET of a fresh host re-imported the deleted plan. DELETE now persists a per-session watermark (`clearedLogs`) for the root and its subagents; reconciliation ignores log entries below it and consumes it on a newer write. A missing watermark (log unreadable at clear time) fails closed, and a stale `todoState` covered by the mark is dropped on load.
@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **A3 — CI workflow** (`.github/workflows/ci.yml`): Node 24, `npm test` (unit + all system suites) and `npm run coverage` on push, pull request and manual dispatch, read-only token and concurrency cancellation.
-- **CI workflow validated on Linux** — the workflow's exact commands ran under WSL Ubuntu with Node 24.22.3: `npm test` 1574/1574 and `npm run coverage` at 100% for `index.js` and `client.js`. That run found the one Windows-only assertion (`bundleToolSpecifiers` expected backslashes); it now derives its path from the current platform. The workflow has not run on GitHub yet (the branch has not been pushed).
+- **CI workflow validated on Linux** — the workflow's exact commands ran under WSL Ubuntu with Node 24.22.3: `npm test` 1574/1574 and `npm run coverage` at 100% for `index.js` and `client.js`. That run found the one Windows-only assertion (`bundleToolSpecifiers` expected backslashes); it now derives its path from the current platform. On GitHub the CI then passed on push (run 50182755862) and on PR #12 (run 50183168472); PR #12 was merged into master.
 - **A1/B3/B4/B7 tests** — deterministic lock-wait counters, SHA-256 watermark guard, overlapping writers, en/pt key parity and usage, Portuguese UI dictionary, release-guard cases; `npm test` now also runs both large generated system suites.
 - **B3-guard pre-digest mark test** — a state file seeded with a `clearedLogs` entry without `digest` (old mark) makes the first GET fail closed with `clear watermark invalidated by a rewritten session log`, and a live `todo/write` recovers the list.
 - **B3-multiprocess real OS-process test** — `test/helpers/state-child.mjs` is spawned with `spawnSync` as a child `node` process on the same profile: it applies the plugin, folds a `todo/write` for its own session and disposes. The test asserts a distinct pid, the child entry on disk, the parent's next save merging both sessions without loss, and a fresh `apply` reading both.
@@ -48,9 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known limitations
 - **Log rewriting:** DSH's own compaction is append-only on the raw log (see the compaction-shape test), so its SHA-256 prefix guard stays valid there. A log rewritten/truncated from outside the host still fails closed with a warning (no resurrection) and needs a live `todo/write`; a destroyed list cannot be reconstructed. The digest requires the log events to be JSON-serializable.
 - **Multi-process:** the lock/`mergeWithDisk` path is tested with two overlapping `apply` instances on the same state file and with a real second OS process. Each GET re-reads the shared file and adopts newer stamps, so an already-saved write from another process shows on the next poll without a restart (tested with the real child OS process and by a live Clear/revive pair). There is no push channel: an unsaved change waits for its save, and toggle preferences carry no timestamp (a disk value is adopted only when this instance has none). At most one poll interval (1.5 s) of lag.
-- **System-test generator:** `.agents/system-test/` is ignored and intentionally not edited. Regenerating `test/system-test.client.test.mjs` from it reintroduces the old optimistic Clear expectations (TC-085/149/151/169) and the old Portuguese fallback texts replaced in B4; the versioned test is the authoritative copy.
+- **System-test generator:** the stale ignored `.agents/system-test/` generator was deleted during this release. It would have reintroduced the old optimistic Clear expectations (TC-085/149/151/169) and the old Portuguese fallback texts replaced in B4; the versioned test is the authoritative copy.
 - Polling now stops while hidden; a session opened in a hidden tab shows data only after it becomes visible (an immediate poll then runs). Internal aria-label ids remain English/stable selectors while their visible titles are localized.
-- **Coverage scope:** `npm run coverage` measures the unit/persistence/http suites only (`index.js` and `client.js` stay at 100% lines/branches/functions); the two large generated suites — enhance (217 TCs) and taskplan (231 TCs) — run in `npm test` and `npm run test:system`, not in the coverage command. `prepublishOnly` was validated with `npm publish --dry-run`: it ran `npm run coverage` (647/647) and `node scripts/release-guard.cjs` (OK); npm then refused because 1.9.0 is already published, so nothing was published. No push/PR/merge/release was performed.
+- **Coverage scope:** `npm run coverage` measures the unit/persistence/http suites only (`index.js` and `client.js` stay at 100% lines/branches/functions); the two large generated suites — enhance (217 TCs) and taskplan (231 TCs) — run in `npm test` and `npm run test:system`, not in the coverage command. `prepublishOnly` runs `npm run coverage` (647/647) and `node scripts/release-guard.cjs` (OK) before every publish; a dry-run first validated the hook (npm then stopped on the already-published 1.9.0), and the 1.10.0 release ran it live.
 
 ## [1.9.0] - 2026-12-17
 
