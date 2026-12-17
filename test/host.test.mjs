@@ -1224,7 +1224,9 @@ test('[v1.8.1] an unwritable profile dir only warns about the diagnostics file',
   const origWarn = console.warn
   console.warn = (...a) => { warns.push(a.map(String).join(' ')) }
   try {
-    const missing = path.join(os.tmpdir(), 'ep-diag-' + process.pid + '-does-not-exist')
+    // A PID-based path is not unique enough on Windows: PIDs are reused, and an
+    // earlier run's dispose() already created the dir, so the write succeeded.
+    const missing = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ep-diag-')), 'does-not-exist')
     const h = harness({ profile: path.join(missing, 'nested') })
     h.dispose()
     assert.ok(warns.some((w) => /shim diagnostics write failed/.test(w)), 'cause is logged: ' + JSON.stringify(warns))
