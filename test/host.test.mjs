@@ -1454,6 +1454,26 @@ test('[B6] swallowed bookkeeping failures leave an actionable console.warn', asy
   }
 })
 
+test('[C3] an auto plan still in flight at dispose does not write a plan after unload', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const h = harness({ stream: () => (async function* () {
+    await gate
+    yield { type: 'text-delta', text: PLAN }
+    yield { type: 'finish' }
+  })() })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000
+  userMsg(h, 's1', LONG + ' with extra context for the automatic plan')
+  await sleep(10)
+  h.dispose()
+  release()
+  await sleep(20)
+  const saved = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.equal(saved.todoState.some(([sid]) => sid === 's1'), false, 'no plan was persisted after dispose')
+})
+
 test('[C2] a transient session-log failure is retried on the next GET', async () => {
   const events = [{ type: 'todo/write', data: { todos: [T('Recovered', 'in_progress')] } }]
   let reads = 0

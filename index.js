@@ -517,6 +517,10 @@ export function apply(ctx, config) {
   const manualInFlight = new Set()  // sessions with a running manual enhancement
   const autoPlanInFlight = new Set() // sessions with a running auto plan
   const autoPlanTimes = new Map()   // sessionId -> timestamps of recent auto plans
+  // One lifetime signal for background auto plans: dispose aborts them so a late
+  // result cannot resurrect state in a dead instance (hot reload / unload).
+  const autoPlanLifetime = new AbortController()
+  let disposed = false
 
   // --- Durable persistence: Task Plans survive app restarts ---
   const STATE_VERSION = 1
@@ -1042,7 +1046,7 @@ export function apply(ctx, config) {
 
       ;(async () => {
         try {
-          const result = await enhanceText(text, agent, undefined, autoPlanDetail, true, {
+          const result = await enhanceText(text, agent, autoPlanLifetime.signal, autoPlanDetail, true, {
             kind: 'auto',
             skipRateLimit: true,
             planOnly: true,
@@ -1061,7 +1065,7 @@ export function apply(ctx, config) {
         } catch (err) {
           // Auto-generation never surfaces errors to the user, but the cause is not
           // swallowed: it must be visible to diagnosis in the host log.
-          console.warn('[enhance-prompt] auto plan failed' + (sid ? ' for ' + sid : '') + ':', err?.message || String(err))
+          if (!disposed) console.warn('[enhance-prompt] auto plan failed' + (sid ? ' for ' + sid : '') + ':', err?.message || String(err))
         } finally {
           autoPlanInFlight.delete(sid)
         }
@@ -1982,6 +1986,8 @@ export function apply(ctx, config) {
   }
 
   return () => {
+    disposed = true
+    autoPlanLifetime.abort()
     disposeCommand()
     disposeRoute()
     disposeEventListener()
