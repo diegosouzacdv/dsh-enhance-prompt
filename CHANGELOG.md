@@ -27,10 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **C3 — in-flight auto plans abort on dispose** — `scheduleAutoPlan` receives a lifetime `AbortSignal`; dispose aborts it and suppresses the disposed-instance warning, so a gated auto plan resolved after unload cannot call `storePlan`/`saveStateNow` (regression with a controllable stream).
 - **C4 — panel polling is gated** — no `setInterval` while Task Plan is OFF or the host reports `panel: off`; polling pauses on `document.hidden` via `visibilitychange`, resumes with an immediate poll, and cleans up the listener. Regression covers hidden/visible, toggle OFF/ON and panel-off.
 - **C8 — dead code and misleading shim diagnostics** — removed the unused `looseDepth` compose field, `shimDiag.shown` is now `shimShownFor.size` (not a counter incremented on every `turn/start`), and malformed dsh-tools exports record `unexpected exports from the <source> dsh-tools` instead of the string `"null"` in `peerError`.
+- **Panel hover legends for the header stats and badges** — the action buttons already had a localized `title` (toggle, layout, clear, export-md, export-json, close, the resize handles and the composer-card buttons). The header row (expand/collapse), the LIVE/PLAN badges, the progress bar and the numeric stats label (`2/8+1 · 21% · ~380m`) now carry a legend too: `panel.statsTitle`, `panel.liveTitle`, `panel.planTitle` in en/pt. Stable `aria-label` ids (`toggle`, `clear`, `export-md`, …) are unchanged.
 
 ### Added
 - **A3 — CI workflow** (`.github/workflows/ci.yml`): Node 24, `npm test` (unit + all system suites) and `npm run coverage` on push, pull request and manual dispatch, read-only token and concurrency cancellation.
 - **A1/B3/B4/B7 tests** — deterministic lock-wait counters, SHA-256 watermark guard, overlapping writers, en/pt key parity and usage, Portuguese UI dictionary, release-guard cases; `npm test` now also runs both large generated system suites.
+- **B3-guard pre-digest mark test** — a state file seeded with a `clearedLogs` entry without `digest` (old mark) makes the first GET fail closed with `clear watermark invalidated by a rewritten session log`, and a live `todo/write` recovers the list.
 
 ### Changed / Contract
 - `POST /plugin/enhance-prompt` now **requires** `sessionId`: missing/invalid → 400, unknown with live sessions → 404, no live sessions at all → 409. This is an intentional tightening of the route contract described above; there is no fallback to the most recent agent anymore.
@@ -43,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-process:** the lock/`mergeWithDisk` path is tested with two overlapping `apply` instances on the same real state file (same Node process), not with a second OS process; another process's in-memory state is still only reconciled through the file on load/merge, not pushed live.
 - **System-test generator:** `.agents/system-test/` is ignored and intentionally not edited. Regenerating `test/system-test.client.test.mjs` from it reintroduces the old optimistic Clear expectations (TC-085/149/151/169) and the old Portuguese fallback texts replaced in B4; the versioned test is the authoritative copy.
 - Polling now stops while hidden; a session opened in a hidden tab shows data only after it becomes visible (an immediate poll then runs). Internal aria-label ids remain English/stable selectors while their visible titles are localized.
+- **Coverage scope:** `npm run coverage` measures the unit/persistence/http suites only (`index.js` and `client.js` stay at 100% lines/branches/functions); the two large generated suites — enhance (217 TCs) and taskplan (231 TCs) — run in `npm test` and `npm run test:system`, not in the coverage command. `prepublishOnly` (coverage + release guard) was only validated locally and never ran against npm; no push/PR/merge/release was performed.
 
 ## [1.9.0] - 2026-12-17
 

@@ -150,6 +150,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `⇠T1` | Chip de dependência (bloqueada até T1 concluir) |
 | `[auto]` | Task auto-injetada pela detecção de erros |
 | `●●●` | Peso de esforço (1–5) |
+| Tooltips ao hover | Todo botão de ação (`▾/▸`, layout, `⌫`, `MD`, `{}`, `×`), os handles de resize, o header, o selo LIVE/PLAN, a barra de progresso e o label numérico (`5/9+1 · 62% · ~95m`) mostram uma legenda localizada via `title`; os ids de `aria-label` ficam estáveis |
 
 ---
 
@@ -417,7 +418,7 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 npm test
 # As duas grandes suítes geradas isoladas (enhance + taskplan)
 npm run test:system
-# A mesma suíte com a tabela de cobertura (index.js e client.js em 100%)
+# Cobertura das suítes unit/persistence/http (index.js e client.js em 100%); as duas grandes suítes geradas rodam no npm test, não aqui
 npm run coverage
 ```
 

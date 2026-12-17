@@ -150,6 +150,7 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `⇠T1` | Dependency chip (task blocked until T1 completes) |
 | `[auto]` | Task auto-injected by error detection |
 | `●●●` | Effort weight (1–5) |
+| Hover tooltips | Every action button (`▾/▸`, layout, `⌫`, `MD`, `{}`, `×`), the resize handles, the header, the LIVE/PLAN badge, the progress bar and the numeric stats label (`5/9+1 · 62% · ~95m`) show a localized `title` legend on hover; `aria-label` ids stay stable |
 
 ---
 
@@ -419,7 +420,7 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 npm test
 # The two large generated suites alone (enhance + taskplan)
 npm run test:system
-# Same, with the coverage table (index.js and client.js are at 100%)
+# Coverage on the unit/persistence/http suites (index.js and client.js at 100%); the two large generated suites above run in npm test, not here
 npm run coverage
 ```
 
