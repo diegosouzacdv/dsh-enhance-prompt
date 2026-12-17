@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A ⌫ Clear now stays cleared after a restart** — the session log still held the old `todo/write` snapshots, so the first GET of a fresh host re-imported the deleted plan. DELETE now persists a per-session watermark (`clearedLogs`) for the root and its subagents; reconciliation ignores log entries below it and consumes it on a newer write. A missing watermark (log unreadable at clear time) fails closed, and a stale `todoState` covered by the mark is dropped on load.
+- **A late request finally no longer drops the newer abort controller** — an aborted enhance that settled after a second enhance had started did `abortRef.current = null`; the second request could then no longer be cancelled. The finally now clears the slot only while the controller is still its own.
+- **A failed ⌫ Clear keeps the panel and reports the error** — the DELETE is awaited and checked; a non-OK answer or a rejected fetch shows the localized `panel.clearFailed` message (`role="alert"`) plus the HTTP status/reason, keeps the current rows, and does not cancel the plan. A second click while a DELETE is in flight is ignored; the panel hides only after a successful answer.
+- **Switching sessions no longer renders the previous session's plan** — the poll effect now resets the snapshot, the dismissed revision and any clear error before the first GET of the new `sessionId`.
+- **Ctrl+Z is no longer hijacked from other text fields** — the undo listener now ignores editable fields outside the composer (they keep their native undo), keeps the snapshot intact for blocked shortcuts, and calls `preventDefault()` when it does restore the draft.
 
 ## [1.9.0] - 2026-12-17
 

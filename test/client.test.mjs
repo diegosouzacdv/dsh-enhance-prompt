@@ -970,3 +970,108 @@ test('[S-04b] detail mode always starts on Deep and is never persisted (fresh mo
   const fa = f.mount('enhance-prompt', btnProps())
   assert.match(byLabel(fa.tree, 'Toggle enhancement detail level').props.title, /Deep/)
 })
+
+test('button: a late finally from an aborted request never clears the new request abort handle', async () => {
+  const e = env(); e.fallbackEditor = editorEl('prompt'); const app = e.mount('enhance-prompt', btnProps())
+  const pending = []
+  e.fetchHandler = (u, o) => new Promise((resolve) => { pending.push({ resolve, signal: o && o.signal }) })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(pending.length, 1)
+  enhanceBtn(app.tree).props.onClick(); await settle() // cancel A
+  assert.equal(pending[0].signal.aborted, true)
+  enhanceBtn(app.tree).props.onClick(); await settle() // start B
+  assert.equal(pending.length, 2)
+  assert.equal(pending[1].signal.aborted, false)
+  // A settles only now: its finally must not erase B's controller
+  pending[0].resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"late"}') }); await settle()
+  enhanceBtn(app.tree).props.onClick(); await settle() // cancel B
+  assert.equal(pending[1].signal.aborted, true, 'the second request can still be cancelled')
+  assert.equal(enhanceBtn(app.tree).props['aria-label'], 'Enhance prompt')
+})
+
+test('button: Ctrl+Z only restores the composer draft when focus is in the composer (or not an editable field)', async () => {
+  const e = env(); const st = { draft: 'original', occurrences: [], phase: 'plain' }
+  const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props); await settle()
+  e.fetchHandler = () => jsonRes({ enhanced: 'enhanced' })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'enhanced')
+  const key = (target) => e.docDispatch({ type: 'keydown', key: 'z', ctrlKey: true, metaKey: false, shiftKey: false, target, preventDefault() {} })
+  const other = { closest: (sel) => (sel === 'input, textarea, [contenteditable="true"], [role="textbox"]' ? other : null) }
+  key(other)
+  assert.equal(props.inputActions.last, 'enhanced', 'another editable field keeps its own undo')
+  key({ closest: () => null })
+  assert.equal(props.inputActions.last, 'original', 'focus on a non-editable control (e.g. the sparkle button) still restores the draft')
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'enhanced')
+  let prevented = false
+  const editor = { closest: (sel) => (sel === 'input, textarea, [contenteditable="true"], [role="textbox"]' ? editor : (sel === '[data-lexical-editor="true"], [class*="composer"]' ? {} : null)) }
+  e.docDispatch({ type: 'keydown', key: 'z', ctrlKey: true, metaKey: false, shiftKey: false, target: editor, preventDefault() { prevented = true } })
+  assert.equal(props.inputActions.last, 'original')
+  assert.equal(prevented, true, 'the handled undo consumes the browser event')
+  key(editor)
+  assert.equal(props.inputActions.last, 'original', 'one-shot: the second press is a no-op')
+})
+
+test('panel: clear waits for the DELETE response, keeps the panel on failure and shows a localized error', async () => {
+  const state = planState({ rows: [row({ content: 'Keep me' })], ui: { en: { 'panel.clearFailed': 'Could not clear the task list' }, pt: { 'panel.clearFailed': 'Não foi possível limpar a lista de tarefas' } } })
+  const e = env(); let del = { status: 500, body: { error: 'denied' } }
+  e.fetchHandler = (u, o) => {
+    if (o?.method === 'DELETE') return del
+    if (o?.method) return jsonRes({})
+    return jsonRes(state)
+  }
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  byLabel(app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.ok(app.tree, 'a failed clear keeps the panel')
+  assert.match(textOf(app.tree), /Could not clear the task list/)
+  assert.match(textOf(app.tree), /HTTP 500/)
+  assert.match(textOf(app.tree), /Keep me/)
+  assert.ok(e.consoleWarns.some((w) => /clear failed/.test(w)))
+  // a rejected fetch surfaces its reason; a plain-string rejection is handled too
+  del = Promise.reject('plain clear failure'); byLabel(app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.match(textOf(app.tree), /plain clear failure/)
+  // an unlocalized failure uses the embedded English fallback
+  const plain = await panelWith(planState({ rows: [row()] }))
+  plain.e.fetchHandler = (u, o) => (o?.method === 'DELETE' ? { status: 500, body: 'x' } : jsonRes(planState({ rows: [row()] })))
+  byLabel(plain.app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.match(textOf(plain.app.tree), /Could not clear the task list/)
+  // success hides only after the response resolves; a second click while pending is a no-op
+  let resolveDel
+  const d = env()
+  d.fetchHandler = (u, o) => {
+    if (o?.method === 'DELETE') return new Promise((resolve) => { resolveDel = resolve })
+    if (o?.method) return jsonRes({})
+    return jsonRes(planState({ rows: [row({ content: 'Pending clear' })] }))
+  }
+  const da = d.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  byLabel(da.tree, 'clear').props.onClick(evt()); await settle()
+  assert.ok(da.tree, 'the panel is still visible while the DELETE is pending')
+  const deletes = () => d.fetchCalls.filter((c) => c.method === 'DELETE').length
+  assert.equal(deletes(), 1)
+  byLabel(da.tree, 'clear').props.onClick(evt()); await settle()
+  assert.equal(deletes(), 1, 'a second click while pending is a no-op')
+  resolveDel({ ok: true, status: 200, text: () => Promise.resolve('{}') }); await settle()
+  assert.equal(da.tree, null, 'the panel hides after a successful DELETE')
+})
+
+test('panel: switching the session drops the previous snapshot before the next poll', async () => {
+  const e = env()
+  e.fetchHandler = (u) => (u.includes('session=s2')
+    ? jsonRes(planState({ planId: null, rows: [], todos: null, tasks: [] }))
+    : jsonRes(planState({ rows: [row({ content: 'from s1' })] })))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.match(textOf(app.tree), /from s1/)
+  app.rerender({ sessionId: 's2' })
+  assert.equal(app.tree, null, 'the previous session rows are not rendered for the new session')
+  await settle()
+  assert.equal(app.tree, null)
+  assert.ok(e.fetchCalls.some((c) => c.url.includes('session=s2')))
+})
+
+test('locales: en.json and pt.json expose the same ui keys, including the clear failure message', () => {
+  const en = JSON.parse(fs.readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8'))
+  assert.deepEqual(Object.keys(en.ui).sort(), Object.keys(pt.ui).sort())
+  assert.equal(typeof en.ui['panel.clearFailed'], 'string')
+  assert.equal(typeof pt.ui['panel.clearFailed'], 'string')
+})

@@ -167,6 +167,10 @@ Duas lacunas descobertas ao vivo: um preset **sem** `@deepseek-ai/dsh-tool-todo`
 - Progresso **ponderado**: `doneWeight / totalWeight`; estimativa total `Σ estimate`.
 - Se a resposta não tem plano **ou o modelo limpou a lista** (`rows` vazio), o painel se esconde; antes, um plano apagado por outro meio ficava na tela até o `⌫` ou um reload.
 - `dismissedRev` (estado do componente, não persistido) esconde o painel até um novo `rev`, ou seja, até o próximo enhance manual; auto-plano e `todo_write` não reexibem o painel. `⌫` confirma (`window.confirm`) → `DELETE` → host apaga a árvore de estados e cancela o agente e os subagentes (`agent.cancel({ kind: 'user' })` e `ctx.subagents.interrupt`).
+- O `DELETE` do `⌫` é aguardado: o painel só chama `setState(null)` com `response.ok`; um HTTP de erro mantém o painel e mostra `panel.clearFailed` (localizada, com fallback embutido) num `role="alert"`, e um segundo clique enquanto o DELETE está em voo é ignorado (`clearing`). A mensagem some na próxima tentativa e na troca de sessão.
+- Ao mudar `sessionId`, o efeito do poll zera o snapshot, `dismissedRev` e o erro **antes** do primeiro GET da nova sessão: o render não reutiliza as linhas da sessão anterior.
+- O listener de Ctrl/Cmd+Z só age quando o foco não está num campo editável fora do composer (`input`, `textarea`, `contenteditable` ou `role=textbox`): campos de texto alheios mantêm o undo nativo. O snapshot continua one-shot e não é consumido por atalhos bloqueados; quando o undo é aplicado, o evento chama `preventDefault()`.
+- O `finally` de um enhance só limpa `abortRef` se o controller ainda for o dele (`abortRef.current === controller`): a liquidação tardia de um request já abortado não derruba mais o cancelamento do request novo.
 
 ### 3.6 Hierarquia de subagentes
 
@@ -355,6 +359,8 @@ Cada chamada `todo_write` faz o DSH desenhar um **cartão de checklist** na conv
 | 52 | Automatizar a linha `shimOnly` do preset pelo `dsh.bundle.patch` do plugin: o dialeto só anexa rows de topo/`group: true`; tocar num preset é override por `id` que troca o `config` inteiro | Não automatizar de propósito — o bundle congelaria a lista de plugins do preset para todo usuário e perderia para o `cordis.patch.yml` do perfil; a linha fica como passo manual documentado no README (v1.8.2) |
 | 53 | Com o painel ligado, cada `todo_write` desenhava também o cartão de checklist nativo do DSH: duas listas da mesma coisa na conversa, e nem `dsh-tool-todo` nem a UI de tools têm opção para esconder o cartão | Sombra no slot keyed `tool.call.toolview` com a mesma chave (`todo_write`) e `priority: -1`: a entrada viva de menor prioridade renderiza, então a sombra (devolve `null`) substitui a nativa e descartá-la a devolve na hora — o cartão segue o ✓ sem F5. Mesma chave + mesma prioridade lança erro (daí `-1`, com `try/catch`); `hideNativeTodoCard: false` ou `panel: off` mantêm o cartão (v1.9.0) |
 | 54 | `⌫` só era durável até o próximo restart: `reconciled` vivia em memória, então a primeira `GET` de uma instância nova relia o último `todo/write` do log durável e trazia o plano apagado de volta | `DELETE` grava `clearedLogs` (`{ at, watermark }` por sessão; também para os descendentes); a reconciliação ignora `todo/write` com índice abaixo do watermark e o consome num write novo; `loadState` descarta `todoState` anterior ao mark; watermark `null` (log ilegível) falha fechado |
+| 55 | O `finally` de um request abortado fazia `abortRef.current = null` sem checar identidade: se um request novo já tinha começado, o botão perdia o controller e não conseguia cancelá-lo | Só limpa se `abortRef.current === controller`; teste abort A → inicia B → A liquida → cancela B |
+| 56 | O undo de Ctrl+Z era um listener global do `document` e substituía o rascunho mesmo com foco em outro campo editável | O listener só age fora de um campo editável alheio ao composer; aplica `preventDefault()` no atalho tratado |
 
 ---
 

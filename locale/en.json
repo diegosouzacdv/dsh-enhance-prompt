@@ -12,6 +12,7 @@
     "error.failed": "Enhancement failed",
     "error.noModel": "No LLM provider/model configured.",
     "spark.tooltip": "Enhance prompt (Deep: full context grounding)",
-    "panel.title": "Task Plan"
+    "panel.title": "Task Plan",
+    "panel.clearFailed": "Could not clear the task list"
   }
 }

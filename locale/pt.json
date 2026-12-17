@@ -12,6 +12,7 @@
     "error.failed": "Falha no aprimoramento",
     "error.noModel": "Nenhum provider/modelo LLM configurado.",
     "spark.tooltip": "Aprimorar prompt (Deep: contexto completo)",
-    "panel.title": "Plano de Tarefas"
+    "panel.title": "Plano de Tarefas",
+    "panel.clearFailed": "Não foi possível limpar a lista de tarefas"
   }
 }

@@ -25,7 +25,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **Error preservation** — error messages, warnings, and stack traces in your input are preserved **verbatim** in a marked block
 - **Slash command** — `/enhance <text>` directly in the composer
 - **Uses your session's model** — no separate API key; inherits provider/model from the composer
-- **Undo** — Ctrl+Z (⌘Z on macOS) restores your original prompt after an enhancement (one-shot; a new ✨ replaces the snapshot; works when the composer exposes the `useInput` hook — the DOM-fallback mode has no undo)
+- **Undo** — Ctrl+Z (⌘Z on macOS) restores your original prompt after an enhancement (one-shot; a new ✨ replaces the snapshot; works when the composer exposes the `useInput` hook — the DOM-fallback mode has no undo; other focused text fields keep their own Ctrl+Z)
 
 ### Task Plan (the part Roo/Zoo Code doesn't have)
 - **📋 Live tracking** — the panel marks tasks `pending → in_progress → completed` in real time by folding the model's `todo_write` calls and the authoritative `todo/write` session events
@@ -143,7 +143,7 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `5/9+1` | completed/total (+in-progress) |
 | `~95m` | Sum of time estimates |
 | `▁ ◢ ◥ ◤ ◣` | Cycle panel position: bottom / right-bottom / right-top / left-top / left-bottom (persisted) |
-| `⌫` | Clear all tasks — **asks for confirmation**, then cancels the agent and its subagents (`agent.cancel`) |
+| `⌫` | Clear all tasks — **asks for confirmation**, then cancels the agent and its subagents (`agent.cancel`). The panel only hides after the host confirms the DELETE; a failure keeps the plan and shows the error |
 | `↳` + chip | Sub-task of a subagent (chip = agent name; indentation = depth) |
 | `MD` / `{}` | Export task log as Markdown / JSON |
 | `×` | Dismiss the panel until the next manual enhance (not persisted; a page reload shows it again) |

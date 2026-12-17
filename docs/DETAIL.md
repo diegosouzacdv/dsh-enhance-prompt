@@ -31,7 +31,7 @@ Beyond a flat checklist (Roo/Zoo Code style), the Task Plan adds:
 - **LIVE badge** — green pulse when the state comes from the model's actual `todo_write` calls; `PLAN` while it still shows the generated plan
 - **5 panel positions, resizable** — below the input, or floating left/right × top/bottom (persisted; the side cards wrap their header so no button is ever clipped, and the wrapped line is centred). Drag the corner or the free edges of a floating panel to resize it: viewport-clamped, saved in `localStorage`, shared by the four floating positions; double-click a handle for the default size
 - **Subagent hierarchy** — a subagent's tasks appear as sub-tasks of the parent's active task, recursively (up to 10,000 levels / rows)
-- **Persistence** — plans survive app restarts (`<profile>/enhance-prompt-state.json`, 7-day retention) and are reconciled with the session log; a ⌫ Clear is durable too (a watermark keeps older log entries ignored after a restart, while a newer `todo_write` still starts a new list)
+- **Persistence** — plans survive app restarts (`<profile>/enhance-prompt-state.json`, 7-day retention) and are reconciled with the session log; a ⌫ Clear is durable too (a watermark keeps older log entries ignored after a restart, while a newer `todo_write` still starts a new list). A failed Clear keeps the panel and shows the error
 - **Export** — `MD` and `{}` buttons download the task log (statuses, weights, estimates, dependencies, timestamp) as Markdown or JSON
 
 If the model produces no valid task list (trivial question, malformed JSON), the plugin falls back gracefully to the classic enhance-only behavior — the UI never breaks.
@@ -80,7 +80,7 @@ Toggle between modes using the **D/Q button** in the card next to the ✨ button
 
 ## Undo
 
-Press Ctrl+Z (Cmd+Z on Mac) after enhancement to restore your original prompt. The undo is one-shot (each ✨ replaces the snapshot) and works when the composer exposes the `useInput` hook; in the DOM-fallback mode there is no undo.
+Press Ctrl+Z (Cmd+Z on Mac) after enhancement to restore your original prompt. The undo is one-shot (each ✨ replaces the snapshot) and works when the composer exposes the `useInput` hook; in the DOM-fallback mode there is no undo. Other focused text fields keep their own Ctrl+Z.
 
 ## Limitations
 

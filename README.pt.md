@@ -25,7 +25,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **Preservação de erros** — mensagens de erro, warnings e stack traces no seu input são preservados **verbatim** em um bloco marcado
 - **Comando de barra** — `/enhance <texto>` direto no composer
 - **Usa o modelo da sessão** — sem API key separada; herda provider/modelo do seletor do composer
-- **Desfazer** — Ctrl+Z (⌘Z no macOS) restaura o prompt original após um aprimoramento (one-shot; um novo ✨ substitui o snapshot; funciona quando o composer expõe o hook `useInput` — no modo fallback por DOM não há desfazer)
+- **Desfazer** — Ctrl+Z (⌘Z no macOS) restaura o prompt original após um aprimoramento (one-shot; um novo ✨ substitui o snapshot; funciona quando o composer expõe o hook `useInput` — no modo fallback por DOM não há desfazer; outros campos de texto focados mantêm o próprio Ctrl+Z)
 
 ### Task Plan (a parte que o Roo/Zoo Code não tem)
 - **📋 Rastreamento ao vivo** — o painel marca tarefas `pendente → em progresso → concluída` em tempo real, fazendo fold das chamadas `todo_write` do modelo e dos eventos `todo/write` autoritativos da sessão
@@ -143,7 +143,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `5/9+1` | concluídas/total (+em progresso) |
 | `~95m` | Soma das estimativas de tempo |
 | `▁ ◢ ◥  ◣` | Cicla a posição: abaixo / direita-baixo / direita-cima / esquerda-cima / esquerda-baixo (persistido) |
-| `⌫` | Limpar todas as tasks — **pede confirmação** e cancela o agente e seus subagentes (`agent.cancel`) |
+| `⌫` | Limpar todas as tasks — **pede confirmação** e cancela o agente e seus subagentes (`agent.cancel`). O painel só some depois que o host confirma o DELETE; em falha o plano é mantido e o erro aparece |
 | `↳` + chip | Sub-task de um subagente (chip = nome do agente; indentação = profundidade) |
 | `MD` / `{}` | Exporta o log em Markdown / JSON |
 | `×` | Dispensa o painel até o próximo aprimoramento manual (não persistido; recarregar a página o mostra de novo) |

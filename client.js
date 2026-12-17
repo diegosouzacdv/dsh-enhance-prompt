@@ -270,6 +270,12 @@ window.__ModuleLoader__.load({
           var servedUi = su[0], setServedUi = su[1];
           // Change marker of the last applied snapshot (lets the Host skip unchanged polls).
           var stampRef = React.useRef(null);
+          // Clear feedback (C6): the DELETE is awaited; a failure keeps the panel and
+          // explains why. `clearing` also stops a second DELETE while one is in flight.
+          var cc = React.useState(null);
+          var clearError = cc[0], setClearError = cc[1];
+          var cq = React.useState(false);
+          var clearing = cq[0], setClearing = cq[1];
 
           // Follow the Task Plan toggle from the composer card.
           React.useEffect(function() {
@@ -313,6 +319,11 @@ window.__ModuleLoader__.load({
           React.useEffect(function() {
             var stopped = false;
             stampRef.current = null;
+            // A new session must never render the previous session's snapshot: clear it
+            // before the first poll of the new id returns (C7).
+            setState(null);
+            setDismissedRev(null);
+            setClearError(null);
             function poll() {
               var since = stampRef.current ? '&since=' + encodeURIComponent(stampRef.current) : '';
               fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || '') + since, {
@@ -462,7 +473,14 @@ window.__ModuleLoader__.load({
             });
           }
 
-          function clearAll() {
+          function clearFailedText() {
+            return servedUi && typeof servedUi['panel.clearFailed'] === 'string'
+              ? servedUi['panel.clearFailed']
+              : 'Could not clear the task list';
+          }
+
+          async function clearAll() {
+            if (clearing) return;
             var ok = false;
             try {
               ok = window.confirm(
@@ -474,10 +492,24 @@ window.__ModuleLoader__.load({
               // DESTRUCTIVE action (fail closed) — never wipe the session plan by accident.
             } catch (e) { ok = false; }
             if (!ok) return;
-            fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
-              .catch(function() { /* ignore */ });
-            stampRef.current = null;
-            setState(null);
+            setClearError(null);
+            setClearing(true);
+            try {
+              var response = await fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' });
+              if (!response.ok) {
+                setClearError(clearFailedText() + ' (HTTP ' + response.status + ')');
+                console.warn('[enhance-prompt] Task Plan clear failed: HTTP ' + response.status);
+                return;
+              }
+              stampRef.current = null;
+              setState(null);
+            } catch (err) {
+              var reason = (err && err.message) || String(err);
+              setClearError(clearFailedText() + ' ' + reason);
+              console.warn('[enhance-prompt] Task Plan clear failed: ' + reason);
+            } finally {
+              setClearing(false);
+            }
           }
 
           function exportMd() {
@@ -656,6 +688,11 @@ window.__ModuleLoader__.load({
               iconBtn('export-json', 'Export task log as JSON', exportJson, '{}'),
               iconBtn('close', 'Dismiss this task plan', function() { setDismissedRev(state.rev); }, '×'),
             ),
+
+            clearError ? h('div', {
+              role: 'alert',
+              style: { padding: '6px 14px 8px', fontSize: 11, lineHeight: 1.4, color: 'var(--dsw-alias-state-error-primary)' },
+            }, clearError) : null,
 
             // Rows
             expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '6px 14px 10px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
@@ -894,10 +931,21 @@ window.__ModuleLoader__.load({
             if (!bridged) return undefined;
             /* node:coverage ignore next */ // unreachable: bridged comes from the documented slot API, which provides inputActions.setDraft together with useInput
             if (!inputActions || !inputActions.setDraft) return undefined;
+            // Only fields outside the composer keep their native Ctrl+Z (C5): a focused
+            // input/textarea/contenteditable that is not the composer editor is not ours.
+            function ownsUndo(ev) {
+              var el = (ev && ev.target) || document.activeElement;
+              if (!el) return true;
+              var editable = el.closest('input, textarea, [contenteditable="true"], [role="textbox"]');
+              if (!editable) return true;
+              return !!editable.closest('[data-lexical-editor="true"], [class*="composer"]');
+            }
             function onUndoKey(e) {
+              if (!ownsUndo(e)) return;
               if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && undoRef.current !== null) {
                 var snapshot = undoRef.current;
                 undoRef.current = null;
+                e.preventDefault();
                 inputActions.setDraft(snapshot);
               }
             }
@@ -1004,7 +1052,9 @@ window.__ModuleLoader__.load({
               if (!controller.signal.aborted) {
                 setLoading(false);
               }
-              abortRef.current = null;
+              // A late finally from an aborted request must not drop the newer request's
+              // controller (C1): only clear the slot while it is still ours.
+              if (abortRef.current === controller) abortRef.current = null;
             }
           }
 
