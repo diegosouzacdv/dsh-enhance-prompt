@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README (en/pt): recipe to enable Task Plan tracking in presets that mount no `dsh-tool-todo` (e.g. `minimal`) via one `shimOnly` row in the profile patch; TECHNICAL: preset-scope and boot-timing mechanics plus three new pitfalls (junction realpath, preset scope, inject timing)
 
 ### Tests
-- 2 new host tests (the shim mounts once the tools service arrives and syncs pre-existing agents; disposal cancels the pending wait) and 5 coverage tests (bundle specifiers, bundle-first resolution, bundle-miss fallback to the bare peer, throwing cancel wait, no-diagnostics while waiting); `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+- 7 new host tests (`shimOnly` mounts only the `todo_write` shim, waits without `ctx.tools`, mounts once the tools service arrives and syncs pre-existing agents, disposal cancels the pending wait; three mount-diagnostics tests — written, missing tools service, unwritable profile dir) and 5 coverage tests (bundle specifiers, bundle-first resolution, bundle-miss fallback to the bare peer, turn/start re-sync without an agents service, throwing cancel wait). `npm test` now runs 1079 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
 
 ## [1.8.0] - 2026-12-16
 
