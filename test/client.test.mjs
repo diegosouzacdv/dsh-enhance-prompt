@@ -107,6 +107,7 @@ function env(opts = {}) {
   const addTimer = (fn, ms, repeat) => { const id = ++timerId; timers.push({ id, fn, due: nowT + ms, ms, repeat }); return id }
   const e = {
     comps: {}, fetchCalls: [], ls, downloads: [], confirms: [], listenerLog: [],
+    keyed: [], injectLog: [], // keyed slot registrations (no `id`) and every slots.inject() call
     fetchHandler: () => ({ status: 200, body: '{}' }),
     navigator: { language: opts.lang ?? 'en-US' },
     observers: [], resizeObservers: [], editors: {}, fallbackEditor: null, dock: null,
@@ -140,8 +141,17 @@ function env(opts = {}) {
         }
         const mod = m.factory(requireFn)
         e.loadedModule = mod
-        const ctx = { slots: { inject: (slot, cb) => { const r = cb(); return opts.badDisposer ? undefined : (() => e.disposed.push(slot)) }, register: (meta, C) => { e.comps[meta.id] = C; e.metas = { ...(e.metas || {}), [meta.id]: meta }; return () => {} } } }
-        e.disposeAll = mod.apply(ctx)
+        const ctx = { slots: {
+          inject: (slot, cb) => { e.injectLog.push(slot); const r = cb(); return opts.badDisposer ? undefined : (() => e.disposed.push(slot)) },
+          // A keyed registration carries no `id`; `registerThrows` simulates the slots service refusing
+          // the shadow ("same key + same priority throws naming the occupant").
+          register: (meta, C) => {
+            if (meta.id === undefined) { if (opts.registerThrows) throw opts.registerThrows === 'bare' ? 'bare refusal' : new Error('cell occupied'); e.keyed.push({ meta, C }) }
+            else { e.comps[meta.id] = C; e.metas = { ...(e.metas || {}), [meta.id]: meta } }
+            return () => {}
+          },
+        } }
+        e.disposeAll = mod.apply(ctx, opts.config)
       },
     },
   }
@@ -208,8 +218,112 @@ test('module registration: slots, metadata, disposers (also when a slot returns 
   assert.equal(e.metas['enhance-prompt'].name, 'conversation.input.right')
   assert.equal(e.metas['enhance-prompt'].inject('abc').sessionId, 'abc')
   e.disposeAll()
-  assert.equal(e.disposed.length, 2)
+  assert.equal(e.disposed.length, 3)
+  assert.ok(e.disposed.includes('tool.call.toolview'), 'the native todo_write card shadow is dropped too')
   const bad = env({ badDisposer: true }); bad.disposeAll()
+})
+
+// ------------------------------------------------------------------ native todo_write card (tool.call.toolview)
+// DSH draws its own checklist card for every `todo_write` call (dsh-client-ui-tool, keyed view
+// `todo_write`). While the Task Plan panel is on that card is a second, poorer copy of the plan:
+// the plugin shadows it through the keyed slot service (lowest live priority renders) and drops
+// the shadow the moment the panel goes off, so DSH's shipped view renders again without an F5.
+const TODO_EVENT = 'dsh-enhance-prompt-taskplan-change'
+const TODO_SLOT = 'tool.call.toolview'
+const todoShadow = (e) => e.keyed.filter((k) => k.meta.name === TODO_SLOT)
+const todoInjects = (e) => e.injectLog.filter((s) => s === TODO_SLOT).length
+
+test('native todo card: shadowed while the Task Plan is on, restored when it is off (no F5)', () => {
+  const e = env()
+  assert.equal(todoInjects(e), 1, 'registered at apply: the Task Plan is on by default')
+  const k = todoShadow(e)
+  assert.equal(k.length, 1)
+  assert.equal(k[0].meta.name, TODO_SLOT); assert.equal(k[0].meta.key, 'todo_write')
+  assert.equal(k[0].meta.priority, -1, 'below the shipped view (priority 0): the lowest live entry renders')
+  assert.equal(k[0].C({ sessionId: 's1', toolName: 'todo_write', phase: 'start', block: {} }), null, 'the shadow draws nothing')
+  // Task Plan off -> the shadow is dropped, so DSH's shipped view renders again
+  e.ls.set('dsh-enhance-prompt-taskplan', '0'); e.emitWindow(TODO_EVENT)
+  assert.deepEqual(e.disposed, [TODO_SLOT]); assert.equal(todoInjects(e), 1, 'off only drops')
+  // Task Plan on again -> shadowed again
+  e.ls.set('dsh-enhance-prompt-taskplan', '1'); e.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(e), 2)
+  // a repeated event with nothing to change touches nothing
+  e.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(e), 2); assert.deepEqual(e.disposed, [TODO_SLOT])
+  // plugin disposal drops the shadow and stops following the toggle
+  e.disposeAll()
+  assert.equal(e.disposed.filter((s) => s === TODO_SLOT).length, 2)
+  assert.ok(e.listenerLog.some((l) => l[0] === 'remove' && l[1] === TODO_EVENT), 'toggle listener removed')
+  e.ls.set('dsh-enhance-prompt-taskplan', '0'); e.emitWindow(TODO_EVENT)
+  e.ls.set('dsh-enhance-prompt-taskplan', '1'); e.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(e), 2, 'no registration after disposal')
+  assert.equal(e.disposed.filter((s) => s === TODO_SLOT).length, 2, 'no disposal after disposal')
+})
+
+test('native todo card: honours hideNativeTodoCard: false, panel: off and a Task Plan that starts off', () => {
+  for (const opts of [{ config: { hideNativeTodoCard: false } }, { config: { panel: 'off' } }, { ls: { 'dsh-enhance-prompt-taskplan': '0' } }]) {
+    const e = env(opts)
+    assert.equal(todoInjects(e), 0, 'not registered: ' + JSON.stringify(opts))
+  }
+  const off = env({ ls: { 'dsh-enhance-prompt-taskplan': '0' } })
+  off.ls.set('dsh-enhance-prompt-taskplan', '1'); off.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(off), 1, 'switching the Task Plan on shadows the card')
+  assert.equal(todoInjects(env({ config: { panel: 'on', hideNativeTodoCard: true } })), 1)
+  // only the boolean false keeps the card; a missing or odd config means hide
+  assert.equal(todoInjects(env({ config: { hideNativeTodoCard: 'no' } })), 1)
+  for (const config of [undefined, null, 'x', { panel: 'yes' }]) assert.equal(todoInjects(env({ config })), 1, 'config ' + JSON.stringify(config))
+  // panel: off wins over the toggle: there is no panel to replace the card with
+  const forced = env({ config: { panel: 'off' } })
+  forced.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(forced), 0)
+})
+
+test('native todo card: the poll payload corrects the options when the row config did not reach the client', async () => {
+  // Full and unchanged GET answers alike may carry `panel` and `hideNativeTodoCard`; partial ones carry neither.
+  const e = env()
+  let reply = jsonRes({ planId: null, panel: 'on', hideNativeTodoCard: false })
+  e.fetchHandler = () => reply
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' })
+  await settle(); assert.deepEqual(e.disposed, [TODO_SLOT], 'the Host says: keep the native card')
+  reply = jsonRes({ planId: null, panel: 'on', hideNativeTodoCard: true }); e.advance(1500); await settle()
+  assert.equal(todoInjects(e), 2, 'the Host says: hide it again')
+  reply = jsonRes({ planId: null, panel: 'off' }); e.advance(1500); await settle()
+  assert.equal(e.disposed.filter((s) => s === TODO_SLOT).length, 2, 'panel off keeps the native card')
+  reply = jsonRes({ planId: null, panel: 'on' }); e.advance(1500); await settle()
+  assert.equal(todoInjects(e), 3, 'panel back on')
+  // partial, unchanged and non-object answers keep what is already known
+  reply = jsonRes({ planId: 1, stamp: 'st1', rows: [row()], todos: [{}], usage: null }); e.advance(1500); await settle()
+  reply = jsonRes({ planId: 1, stamp: 'st1', unchanged: true }); e.advance(1500); await settle()
+  reply = { status: 200, body: 'null' }; e.advance(1500); await settle()
+  reply = { status: 200, body: '[1]' }; e.advance(1500); await settle()
+  assert.equal(todoInjects(e), 3); assert.equal(e.disposed.filter((s) => s === TODO_SLOT).length, 2)
+  app.unmount()
+  // the same option from both sides is not a change
+  const both = env({ config: { hideNativeTodoCard: false } })
+  both.fetchHandler = () => jsonRes({ planId: null, panel: 'on', hideNativeTodoCard: false })
+  both.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.equal(todoInjects(both), 0)
+})
+
+test('native todo card: a refused shadow is reported once and leaves the native card alone', () => {
+  const e = env({ registerThrows: true })
+  assert.match(e.consoleWarns.at(-1), /could not shadow the native todo_write card: cell occupied/)
+  assert.equal(todoShadow(e).length, 0)
+  assert.equal(e.consoleWarns.filter((w) => /could not shadow/.test(w)).length, 1)
+  // nothing is retried while the Task Plan stays on...
+  e.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(e), 1)
+  // ...but the next off/on cycle tries once more
+  e.ls.set('dsh-enhance-prompt-taskplan', '0'); e.emitWindow(TODO_EVENT)
+  e.ls.set('dsh-enhance-prompt-taskplan', '1'); e.emitWindow(TODO_EVENT)
+  assert.equal(todoInjects(e), 2)
+  assert.equal(e.consoleWarns.filter((w) => /could not shadow/.test(w)).length, 2)
+  // a slot that returns no disposer is tolerated by the off switch
+  const nodis = env({ badDisposer: true })
+  nodis.ls.set('dsh-enhance-prompt-taskplan', '0'); nodis.emitWindow(TODO_EVENT)
+  assert.equal(nodis.disposed.length, 0)
+  // a non-Error throw is still reported
+  assert.match(env({ registerThrows: 'bare' }).consoleWarns.at(-1), /could not shadow the native todo_write card: bare refusal/)
 })
 
 // ------------------------------------------------------------------ TaskPanel
