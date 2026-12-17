@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enhance-prompt-test-'))
 process.env.DSH_PROFILE_DIR = tmp
@@ -1472,6 +1474,33 @@ test('[B3-multiprocess] overlapping writers on one profile keep the clear mark a
   reader.addAgent('s1'); reader.addAgent('s2')
   assert.equal((await reader.get('s1')).json.planId, null, 'restart drops the stale state covered by the mark')
   assert.deepEqual((await reader.get('s2')).json.rows.map((r) => r.content), ['B task'])
+  reader.dispose()
+})
+
+test('[B3-multiprocess] a real second OS process writes the same profile and its entry survives the parent merge', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-mp-os-'))
+  const writer = harness({ profile: dir })
+  writer.addAgent('s1')
+  todoWrite(writer, 's1', [T('Parent task', 'in_progress')]) // immediate flush
+  const helper = fileURLToPath(new URL('./helpers/state-child.mjs', import.meta.url))
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const child = spawnSync(process.execPath, ['--import', './test/shims/register.mjs', helper, dir, 's2', 'Child task'], { cwd: root, encoding: 'utf8', timeout: 60000 })
+  assert.equal(child.status, 0, 'child exit: ' + child.status + '\n' + child.stderr)
+  const out = JSON.parse(child.stdout.trim().split(/\r?\n/).pop())
+  assert.notEqual(out.childPid, process.pid, 'the write came from a different OS process')
+  assert.equal(out.session, 's2')
+  assert.deepEqual(out.rows, ['Child task'], 'the child process saved its own session')
+  // The child's write is on disk; the parent still holds only its own in-memory map.
+  let saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.ok(saved.todoState.some(([sid]) => sid === 's2'), 'child state is on disk before the parent saves again')
+  todoWrite(writer, 's1', [T('Parent task', 'completed')]) // parent saves: must merge the child's entry, not drop it
+  saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.deepEqual(saved.todoState.map(([sid]) => sid).sort(), ['s1', 's2'], 'cross-process merge kept both sessions')
+  writer.dispose()
+  const reader = harness({ profile: dir })
+  reader.addAgent('s1'); reader.addAgent('s2')
+  assert.deepEqual((await reader.get('s1')).json.rows.map((r) => [r.content, r.status]), [['Parent task', 'completed']])
+  assert.deepEqual((await reader.get('s2')).json.rows.map((r) => r.content), ['Child task'])
   reader.dispose()
 })
 
