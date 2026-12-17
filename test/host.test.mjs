@@ -1380,6 +1380,12 @@ test('[v1.8.2] the decision is read from the durable log: it survives a host res
   assert.deepEqual(contents((await old.get('s1')).json.tasks), ['Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
 })
 
+test('[B5] package.json declares the supported DSH and Node ranges', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.engines.dsh, '^0.3.0-rc.3', 'the range starts at the runtime version verified by cordis_inspect')
+  assert.equal(pkg.engines.node, '>=20.3', 'AbortSignal.any is used by the host')
+})
+
 test('[v1.8.2] market-index.json follows the format-1 rules the DSH market validates before listing anything', () => {
   // Mirrors the "Index format reference" of dsh-plugin-market-index (format 1): the market
   // rejects the whole index on the first violated rule, so every rule is asserted here offline.

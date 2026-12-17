@@ -2,7 +2,7 @@
 
 > Referência técnica de como o plugin funciona por dentro: arquitetura, fluxos de dados, modelo de estado, APIs do Cordis/DSH utilizadas, decisões de projeto e armadilhas encontradas.
 >
-> Versão documentada: **1.6.2** · verificada contra o código do **DeepSeek Harness 44.7.0** instalado (`app.asar`) e contra a documentação oficial · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
+> Versão documentada: **1.9.0** · auditoria original contra o código do **DeepSeek Harness 44.7.0**; runtime atual verificado em **0.3.0-rc.3** (`engines.dsh: ^0.3.0-rc.3`) · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
 
 ---
 
