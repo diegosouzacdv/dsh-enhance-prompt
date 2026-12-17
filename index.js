@@ -553,7 +553,9 @@ export function apply(ctx, config) {
   }
   /** Drop a consumed watermark; `forget` keeps the shared file from re-importing the old mark. */
   function consumeClearedLog(sid) {
-    if (clearedLogs.delete(sid)) forget(sid)
+    if (!clearedLogs.delete(sid)) return false
+    forget(sid)
+    return true
   }
   /** The state file as another instance of this plugin (same profile) last wrote it, or null. */
   function readDiskState() {
@@ -914,7 +916,9 @@ export function apply(ctx, config) {
   function foldTodosInto(sid, rawTodos) {
     if (!sid || !Array.isArray(rawTodos)) return
     // A live write after a Clear supersedes the watermark for this session.
-    consumeClearedLog(sid)
+    // The old log is now known stale, so the next GET must not re-fold it over
+    // this live snapshot; otherwise a cleared session could resurrect its old list.
+    if (consumeClearedLog(sid)) reconciled.add(sid)
     const prev = todoState.get(sid)
     const planTasks = Array.isArray(prev?.tasks) ? prev.tasks : []
     const prevByKey = new Map()
