@@ -25,10 +25,11 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --import ./test/shims/register.mjs --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs test/system-test.enhance.test.mjs test/system-test.taskplan.test.mjs",
+    "test": "node --import ./test/shims/register.mjs --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/release-guard.test.mjs test/system-test.client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs test/system-test.enhance.test.mjs test/system-test.taskplan.test.mjs",
     "test:system": "node --import ./test/shims/register.mjs --test test/system-test.enhance.test.mjs test/system-test.taskplan.test.mjs",
     "coverage": "node --import ./test/shims/register.mjs --test --experimental-test-coverage test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
-    "release": "npm test && npm publish && git push"
+    "prepublishOnly": "npm run coverage && node scripts/release-guard.cjs",
+    "release": "npm test && npm publish && git push --follow-tags"
   },
   "exports": {
     ".": "./index.js",

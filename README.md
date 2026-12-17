@@ -423,7 +423,7 @@ npm run coverage
 
 ## Publishing
 
-See [PUBLISHING.md](PUBLISHING.md). `npm run release` auto-bumps the patch version, publishes, commits, and pushes.
+See [PUBLISHING.md](PUBLISHING.md). Bump the version with `npm version` (which commits and tags), add its `## [x.y.z]` CHANGELOG section, then run `npm run release`. `prepublishOnly` runs `npm run coverage` and `scripts/release-guard.cjs`, which refuses a protected branch, a dirty working tree or a version without a CHANGELOG heading; the release command pushes with `--follow-tags`.
 
 ## License
 

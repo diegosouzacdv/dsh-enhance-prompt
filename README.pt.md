@@ -419,7 +419,7 @@ node --test test/host.test.mjs
 
 ## Publicação
 
-Veja [PUBLISHING.md](PUBLISHING.md). `npm run release` bumpa a versão patch automaticamente, publica, commita e pusha.
+Veja [PUBLISHING.md](PUBLISHING.md). Faça o bump com `npm version` (que commita e cria a tag), adicione a seção `## [x.y.z]` no CHANGELOG e rode `npm run release`. O `prepublishOnly` roda `npm run coverage` e `scripts/release-guard.cjs`, que recusa branch protegida, working tree suja ou versão sem heading no CHANGELOG; o release faz `git push --follow-tags`.
 
 ## Licença
 
