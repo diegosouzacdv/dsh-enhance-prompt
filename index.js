@@ -20,7 +20,7 @@
  *   maxContextMessages: number     (default: 10)
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -176,7 +176,10 @@ export async function loadDshTools(importer = (specifier) => import(specifier)) 
   for (const [source, indexSpec, pipelineSpec] of attempts) {
     try {
       const [tools, pipeline] = await Promise.all([importer(indexSpec), importer(pipelineSpec)])
-      if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') continue
+      if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') {
+        lastError = new Error('unexpected exports from the ' + source + ' dsh-tools')
+        continue
+      }
       dshToolsError = null
       dshToolsSource = source
       return {
@@ -336,7 +339,7 @@ function setupTodoShim(ctx, stateFile, diagFile) {
     }
     if (current === todoShim) {
       shimShownFor.add(agent)
-      shimDiag.shown++
+      shimDiag.shown = shimShownFor.size
       return
     }
     if (current) {
@@ -344,13 +347,13 @@ function setupTodoShim(ctx, stateFile, diagFile) {
       if (shimShownFor.has(agent)) {
         shimRegistry.set(agent, [])
         shimShownFor.delete(agent)
-        shimDiag.shown--
+        shimDiag.shown = shimShownFor.size
       }
       return
     }
     shimRegistry.set(agent, [TODO_WRITE_TOOL])
     shimShownFor.add(agent)
-    shimDiag.shown++
+    shimDiag.shown = shimShownFor.size
   }
   if (dshTools && typeof toolsSvc?.include === 'function' && typeof toolsSvc?.get === 'function') {
     try {
@@ -505,6 +508,11 @@ export function apply(ctx, config) {
   // tool/call bookkeeping so a failing tool/result can name the tool.
   const callNames = new Map()
   const reconciled = new Set()
+  // Durable "Clear" watermarks: sessionId -> { at, watermark }. The session log keeps
+  // the old todo/write snapshots, so reconciliation ignores entries below the log
+  // length recorded at the wipe and accepts a newer write (index >= watermark).
+  // A null watermark (log unreadable at clear time) fails closed.
+  const clearedLogs = new Map()
 
   // Cost bookkeeping and concurrency guards.
   // usageStats: sessionId -> { calls, autoCalls, unreported, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, last, updatedAt }
@@ -512,10 +520,18 @@ export function apply(ctx, config) {
   const manualInFlight = new Set()  // sessions with a running manual enhancement
   const autoPlanInFlight = new Set() // sessions with a running auto plan
   const autoPlanTimes = new Map()   // sessionId -> timestamps of recent auto plans
+  // One lifetime signal for background auto plans: dispose aborts them so a late
+  // result cannot resurrect state in a dead instance (hot reload / unload).
+  const autoPlanLifetime = new AbortController()
+  let disposed = false
 
   // --- Durable persistence: Task Plans survive app restarts ---
   const STATE_VERSION = 1
   const stateFile = resolveStateFile()
+  // Raw text of the shared profile file this instance last read/adopted. A GET
+  // compares it again so a save made by another host on the same profile is seen
+  // without a restart (see syncStateFromDisk).
+  let lastDiskRaw = null
 
   let saveTimer = null
   // Ids this instance dropped on purpose (panel clear, pruning, eviction): never re-imported from the shared file.
@@ -524,12 +540,98 @@ export function apply(ctx, config) {
     forgotten.add(id)
     if (forgotten.size > MAX_PREFS) forgotten.delete(forgotten.keys().next().value)
   }
+  /**
+   * Record the durable Clear watermark for one session: how many events its log
+   * held at the wipe. `null` when the log cannot be read: reconciliation then
+   * fails closed until a live todo/write arrives.
+   */
+  function noteClearedLog(sid) {
+    let watermark = null
+    let digest = null
+    try {
+      const session = agents.get(sid)?.session
+      if (typeof session?.snapshotEvents === 'function') {
+        const events = session.snapshotEvents()
+        watermark = events.length
+        // A SHA-256 of the exact prefix the watermark covers: if the host ever
+        // compacts or rewrites the log, the index alone no longer identifies the
+        // wiped list. Reconciliation then fails closed (see reconcileFromLog).
+        digest = logPrefixDigest(events, watermark)
+      }
+    } catch (err) {
+      watermark = null
+      digest = null
+      console.warn('[enhance-prompt] clear watermark read failed:', err?.message || String(err))
+    }
+    clearedLogs.set(sid, { at: Date.now(), watermark, digest })
+  }
+  /** Drop a consumed watermark; `forget` keeps the shared file from re-importing the old mark. */
+  function consumeClearedLog(sid) {
+    if (!clearedLogs.delete(sid)) return false
+    forget(sid)
+    return true
+  }
   /** The state file as another instance of this plugin (same profile) last wrote it, or null. */
   function readDiskState() {
     try {
       const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
       return data && data.version === STATE_VERSION ? data : null
     } catch { return null }
+  }
+  /**
+   * Read-through for other hosts on the same profile. There is no shared memory
+   * and no push channel between processes, so the GET (which the client already
+   * polls every 1.5 s) re-reads the profile file and adopts newer stamps from
+   * it. Locally dropped ids stay dropped; a state newer than a local clear mark
+   * supersedes that mark (another host carried the session past the Clear).
+   */
+  function syncStateFromDisk() {
+    let raw
+    try { raw = fs.readFileSync(stateFile, 'utf8') } catch { return }
+    if (raw === lastDiskRaw) return
+    lastDiskRaw = raw
+    try {
+      const data = JSON.parse(raw)
+      if (!data || data.version !== STATE_VERSION) return
+      const cutoff = Date.now() - RETENTION_MS
+      for (const [sid, mark] of (Array.isArray(data.clearedLogs) ? data.clearedLogs : [])) {
+        if (!mark || typeof mark !== 'object' || !(mark.at >= cutoff)) continue
+        const cur = clearedLogs.get(sid)
+        if (!cur || mark.at > cur.at) clearedLogs.set(sid, mark)
+        const st = todoState.get(sid)
+        if (st && st.updatedAt <= mark.at) todoState.delete(sid)
+      }
+      for (const [sid, st] of (Array.isArray(data.todoState) ? data.todoState : [])) {
+        if (!st || typeof st !== 'object' || !(st.updatedAt >= cutoff)) continue
+        const mark = clearedLogs.get(sid)
+        if (mark && st.updatedAt <= mark.at) continue
+        if (forgotten.has(sid)) {
+          if (!mark) continue
+          forgotten.delete(sid)
+          clearedLogs.delete(sid)
+        }
+        const cur = todoState.get(sid)
+        if (!cur || st.updatedAt > cur.updatedAt) todoState.set(sid, st)
+      }
+      for (const [sid, v] of (Array.isArray(data.taskPlanPrefs) ? data.taskPlanPrefs : [])) {
+        if (typeof v === 'boolean' && !taskPlanPrefs.has(sid)) taskPlanPrefs.set(sid, v)
+      }
+      let linksChanged = false
+      for (const [child, link] of (Array.isArray(data.subagentLinks) ? data.subagentLinks : [])) {
+        if (!link || typeof link !== 'object' || !link.parentSid || !(link.createdAt >= cutoff)) continue
+        const cur = subagentLinks.get(child)
+        if (!cur || link.createdAt > cur.createdAt) { subagentLinks.set(child, link); linksChanged = true }
+      }
+      for (const [sid, u] of (Array.isArray(data.usageStats) ? data.usageStats : [])) {
+        if (!u || typeof u !== 'object' || !(u.updatedAt >= cutoff)) continue
+        const cur = usageStats.get(sid)
+        if (!cur || u.updatedAt > cur.updatedAt) usageStats.set(sid, u)
+      }
+      if (linksChanged) linksVersion++
+      pruneTodoState()
+    } catch (err) {
+      console.warn('[enhance-prompt] state sync failed:', err?.message || String(err))
+    }
   }
   /**
    * Union of this instance's entries and the file's: an entry only the file knows (written by another
@@ -591,6 +693,7 @@ export function apply(ctx, config) {
           version: STATE_VERSION,
           savedAt: Date.now(),
           todoState: mergeWithDisk(todoState, disk?.todoState, (v) => v.updatedAt || 0, cutoff),
+          clearedLogs: mergeWithDisk(clearedLogs, disk?.clearedLogs, (v) => v.at || 0, cutoff),
           taskPlanPrefs: [...prefs.entries()],
           subagentLinks: mergeWithDisk(subagentLinks, disk?.subagentLinks, (v) => v.createdAt || 0, cutoff),
           usageStats: mergeWithDisk(usageStats, disk?.usageStats, (v) => v.updatedAt || 0, cutoff),
@@ -620,11 +723,20 @@ export function apply(ctx, config) {
     /* node:coverage ignore next */ // unreachable defensive guard: stateFile is always a string
     if (!stateFile) return
     try {
-      const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      const raw = fs.readFileSync(stateFile, 'utf8')
+      lastDiskRaw = raw
+      const data = JSON.parse(raw)
       if (!data || data.version !== STATE_VERSION) return
       const cutoff = Date.now() - RETENTION_MS // keep 7 days
+      for (const [sid, mark] of (data.clearedLogs || [])) {
+        if (mark && typeof mark === 'object' && (mark.at || 0) >= cutoff) clearedLogs.set(sid, mark)
+      }
       for (const [sid, st] of (data.todoState || [])) {
-        if (st && typeof st === 'object' && (st.updatedAt || 0) >= cutoff) todoState.set(sid, st)
+        if (st && typeof st === 'object' && (st.updatedAt || 0) >= cutoff) {
+          const mark = clearedLogs.get(sid)
+          // A stale state written by another instance before this clear must not win.
+          if (!mark || (st.updatedAt || 0) > (mark.at || 0)) todoState.set(sid, st)
+        }
       }
       for (const [sid, v] of (data.taskPlanPrefs || [])) {
         taskPlanPrefs.set(sid, v === true)
@@ -874,6 +986,10 @@ export function apply(ctx, config) {
 
   function foldTodosInto(sid, rawTodos) {
     if (!sid || !Array.isArray(rawTodos)) return
+    // A live write after a Clear supersedes the watermark for this session.
+    // The old log is now known stale, so the next GET must not re-fold it over
+    // this live snapshot; otherwise a cleared session could resurrect its old list.
+    if (consumeClearedLog(sid)) reconciled.add(sid)
     const prev = todoState.get(sid)
     const planTasks = Array.isArray(prev?.tasks) ? prev.tasks : []
     const prevByKey = new Map()
@@ -1008,7 +1124,7 @@ export function apply(ctx, config) {
 
       ;(async () => {
         try {
-          const result = await enhanceText(text, agent, undefined, autoPlanDetail, true, {
+          const result = await enhanceText(text, agent, autoPlanLifetime.signal, autoPlanDetail, true, {
             kind: 'auto',
             skipRateLimit: true,
             planOnly: true,
@@ -1024,13 +1140,17 @@ export function apply(ctx, config) {
           times.push(nowTs)
           autoPlanTimes.set(sid, times)
           storePlan(sid, result.tasks, autoPlanDetail, { instructed: false, keepRev: true })
-        } catch {
-          // Auto-generation must never surface errors to the user.
+        } catch (err) {
+          // Auto-generation never surfaces errors to the user, but the cause is not
+          // swallowed: it must be visible to diagnosis in the host log.
+          if (!disposed) console.warn('[enhance-prompt] auto plan failed' + (sid ? ' for ' + sid : '') + ':', err?.message || String(err))
         } finally {
           autoPlanInFlight.delete(sid)
         }
       })()
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.warn('[enhance-prompt] auto plan scheduling failed:', err?.message || String(err))
+    }
   }
 
   /**
@@ -1088,7 +1208,7 @@ export function apply(ctx, config) {
       for (let i = events.length - 1; i >= 0; i--) {
         const e = events[i]
         if (e && e.type === 'todo/write') {
-          return Array.isArray(e.data?.todos) ? e.data.todos : null
+          return Array.isArray(e.data?.todos) ? { todos: e.data.todos, index: i, events } : null
         }
       }
       return undefined // scanned the whole log: no todo/write
@@ -1109,7 +1229,12 @@ export function apply(ctx, config) {
     try {
       if (typeof session?.snapshotEvents !== 'function') return null
       let count = 0
-      for (const e of session.snapshotEvents()) if (isDirectUserMessage(e?.data)) count++
+      for (const e of session.snapshotEvents()) {
+        // `isDirectUserMessage` only classifies the payload; it does not filter the
+        // event kind. todo/write, tool/call, turn/start and system/message carry no
+        // source.kind and would otherwise be counted as prompts the user sent.
+        if (e?.type === 'user/message' && isDirectUserMessage(e.data)) count++
+      }
       return count
     } catch (err) {
       console.warn('[enhance-prompt] direct prompt count read failed:', err?.message || String(err))
@@ -1120,17 +1245,35 @@ export function apply(ctx, config) {
   /** Once per session per process: rebuild the live list from the durable log. */
   function reconcileFromLog(sid) {
     if (!sid || reconciled.has(sid)) return
-    reconciled.add(sid)
     try {
       const session = agents.get(sid)?.session
-      if (!session) { reconciled.delete(sid); return }
-      const logged = lastTodoWriteFromLog(session)
-      if (!Array.isArray(logged)) return
+      if (!session) return
+      const found = lastTodoWriteFromLog(session)
+      // undefined = the log was scanned successfully and has no todo/write (done);
+      // null = unreadable / malformed (retry on the next GET instead of giving up).
+      if (found === undefined) { reconciled.add(sid); return }
+      if (!found) return
+      const mark = clearedLogs.get(sid)
+      if (mark) {
+        // A null watermark (unreadable log at clear time) fails closed.
+        if (!Number.isFinite(mark.watermark)) return
+        // The prefix must still be byte-for-byte the one the watermark covered:
+        // a compacted/rewritten log invalidates the index, so do not guess.
+        if (logPrefixDigest(found.events, mark.watermark) !== mark.digest) {
+          console.warn('[enhance-prompt] clear watermark invalidated by a rewritten session log for ' + sid)
+          return
+        }
+        // Log entries older than the clear's watermark belong to the wiped list.
+        if (found.index < mark.watermark) return
+        consumeClearedLog(sid)
+      }
+      const logged = found.todos
       const current = Array.isArray(todoState.get(sid)?.todos) ? todoState.get(sid).todos : null
       /* node:coverage ignore next */ // unreachable defensive guard: list is always an array here
       const sig = (list) => (list || []).map((t) => (t.status || '') + '|' + String(t.content ?? '').trim()).join('\n')
-      if (current && sig(current.filter((t) => !t.auto)) === sig(logged)) return
+      if (current && sig(current.filter((t) => !t.auto)) === sig(logged)) { reconciled.add(sid); return }
       foldTodosInto(sid, logged)
+      reconciled.add(sid)
     } catch (err) {
       // Reconciliation is best-effort (the panel keeps serving the in-memory list), but
       // the cause is logged: a half-restored session right after a host restart must
@@ -1234,7 +1377,7 @@ export function apply(ctx, config) {
         if (arr) arr.push(child)
         else anchored.set(at, [child])
       }
-      return { sid, depth, view, anchored, i: 0, queue: loose.slice(), looseDepth: depth }
+      return { sid, depth, view, anchored, i: 0, queue: loose.slice() }
     }
     function labelOf(sid) {
       const l = subagentLinks.get(sid)
@@ -1343,8 +1486,10 @@ export function apply(ctx, config) {
         if (event.type === 'todo/write') {
           foldTodosInto(sid, event.data?.todos)
         }
-      } catch {
-        // Never break the session feed because of panel bookkeeping.
+      } catch (err) {
+        // Never break the session feed because of panel bookkeeping — but never
+        // lose the cause either (the event type makes the warning actionable).
+        console.warn('[enhance-prompt] session event handler failed' + (event?.type ? ' (' + event.type + ')' : '') + ':', err?.message || String(err))
       }
     })
     if (typeof off === 'function') disposeEventListener = off
@@ -1604,6 +1749,9 @@ export function apply(ctx, config) {
 
       const raw = enhanced.trim()
       if (!raw && !planOnly) {
+        // The provider may have billed the call even though no text came back
+        // (content filter, refusal, malformed stream): count it before failing.
+        addUsage(sid, usage, kind)
         throw new Error('The model returned an empty response.')
       }
 
@@ -1686,7 +1834,10 @@ export function apply(ctx, config) {
               sid = url.searchParams.get('session')
               const since = url.searchParams.get('since')
               // STRICT per-session isolation: never leak another session's plan.
-              if (sid) reconcileFromLog(sid)
+              if (sid) {
+                syncStateFromDisk()
+                reconcileFromLog(sid)
+              }
               const state = sid ? todoState.get(sid) : undefined
               const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
               res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -1745,6 +1896,9 @@ export function apply(ctx, config) {
             }
             linksVersion++
             reconciled.add(sid) // never resurrect a cleared list from the session log
+            // Durable clear: the log keeps old todo/write snapshots, so remember the
+            // watermark that reconciliation must ignore after a restart.
+            for (const d of [sid, ...descendants]) noteClearedLog(d)
             saveState()
             // Best-effort: stop the agent (agent.cancel) and its subagents.
             cancelSessionWork(sid, descendants)
@@ -1856,21 +2010,25 @@ export function apply(ctx, config) {
           const taskPlanEnabled = parsed.taskPlan !== false
 
           const sessionId = parsed.sessionId
-          let agent = null
-          if (sessionId) {
-            agent = agents.get(sessionId)
+          if (typeof sessionId !== 'string' || !sessionId.trim()) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'sessionId is required and must be a non-empty string.' }))
+            return
           }
+          // Strict per-session targeting: never fall back to another (or the most
+          // recent) agent — that would use another session's model/conversation and
+          // store the plan under the wrong session.
+          const agent = agents.get(sessionId)
           if (!agent) {
-            const agentList = agents.list()
-            if (agentList.length > 0) {
-              agent = agentList[agentList.length - 1]
+            // No live session at all keeps the historical 409/boot message; an
+            // unknown id while other sessions exist is a 404 for that id.
+            if (agents.list().length === 0) {
+              res.writeHead(409, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'No active session found. Open a session and select a model first.' }))
+              return
             }
-          }
-
-          // No active session/agent — cannot resolve model
-          if (!agent) {
-            res.writeHead(409, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: 'No active session found. Open a session and select a model first.' }))
+            res.writeHead(404, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Session not found: ' + sessionId }))
             return
           }
 
@@ -1924,6 +2082,8 @@ export function apply(ctx, config) {
   }
 
   return () => {
+    disposed = true
+    autoPlanLifetime.abort()
     disposeCommand()
     disposeRoute()
     disposeEventListener()
@@ -1944,6 +2104,11 @@ export function apply(ctx, config) {
 /** Normalize task content for dedup/matching. */
 function normContent(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9À-￿]+/g, ' ').trim()
+}
+
+/** Stable fingerprint of the first `count` session-log events (clear-watermark guard). */
+function logPrefixDigest(events, count) {
+  return createHash('sha256').update(JSON.stringify(events.slice(0, count))).digest('hex')
 }
 
 /**
@@ -2155,7 +2320,8 @@ function buildWorkspaceContext(workingDirectory, agent) {
 
     if (parts.length === 0) return ''
     return `## Workspace\n${parts.join('\n')}`
-  } catch {
+  } catch (err) {
+    console.warn('[enhance-prompt] workspace context build failed:', err?.message || String(err))
     return ''
   }
 }
@@ -2236,7 +2402,8 @@ function buildConversationContext(agent, maxMessages, maxChars) {
       while (parts.length > 1 && total > maxChars) { total -= parts[0].length; parts = parts.slice(1) }
     }
     return { text: `## Recent Conversation\n${parts.join('\n\n')}`, count: parts.length }
-  } catch {
+  } catch (err) {
+    console.warn('[enhance-prompt] conversation context build failed:', err?.message || String(err))
     return { text: '', count: 0 }
   }
 }

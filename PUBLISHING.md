@@ -67,6 +67,12 @@ pull request that adds **one** file — never edit the generated READMEs by hand
 
 ## npm Publication
 
+### Release guard (`prepublishOnly`)
+
+`npm publish` runs `prepublishOnly`: `npm run coverage` must pass and `node scripts/release-guard.cjs` must accept the release. The guard refuses `master`, `main`, `develop` and `staging`, a dirty working tree, and a `package.json` version with no matching `## [<version>]` heading in `CHANGELOG.md`. It runs on every publish, including the one inside `npm run release`.
+
+The `release` script does not bump versions. Use `npm version <patch|minor|major>` (it commits and creates the tag), add the CHANGELOG section for that version, then run `npm run release` (`npm test`, `npm publish`, `git push --follow-tags`). Publishing still requires the npm account and 2FA; nothing is published automatically by the guard.
+
 ### Prerequisites
 
 - npm account with access to the `@diegosouzacdv` scope

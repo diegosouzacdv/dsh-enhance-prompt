@@ -25,7 +25,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **Error preservation** — error messages, warnings, and stack traces in your input are preserved **verbatim** in a marked block
 - **Slash command** — `/enhance <text>` directly in the composer
 - **Uses your session's model** — no separate API key; inherits provider/model from the composer
-- **Undo** — Ctrl+Z (⌘Z on macOS) restores your original prompt after an enhancement (one-shot; a new ✨ replaces the snapshot; works when the composer exposes the `useInput` hook — the DOM-fallback mode has no undo)
+- **Undo** — Ctrl+Z (⌘Z on macOS) restores your original prompt after an enhancement (one-shot; a new ✨ replaces the snapshot; works when the composer exposes the `useInput` hook — the DOM-fallback mode has no undo; other focused text fields keep their own Ctrl+Z)
 
 ### Task Plan (the part Roo/Zoo Code doesn't have)
 - **📋 Live tracking** — the panel marks tasks `pending → in_progress → completed` in real time by folding the model's `todo_write` calls and the authoritative `todo/write` session events
@@ -93,17 +93,18 @@ model calls todo_write ──> tool/call event (instant mirror)
 | Auto plan (any direct message, toggle ON) | Same merge as a manual enhance, in the background; 5 s cooldown per session. A generation that produces no tasks is free: no usage is recorded and the cooldown/hourly cap are not consumed |
 | Model clears its list (`todo_write` with `[]`) | The panel hides and the planned tasks are dropped |
 | Subagent starts | Its todo list is linked under the parent's active task (kept on resume) |
-| ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent |
+| ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent; the clear is durable — a restart keeps it cleared until the model writes a new list |
 
 ### Persistence
 
 State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 - **Atomic writes** (per-process tmp file + rename); the model's `todo/write` and every stored plan are flushed **immediately**, so a hard kill never loses them. Other changes (usage counters, toggle preferences) are debounced (500 ms) and flushed on plugin unload
-- The profile directory is created when missing; several instances (even separate processes) on one profile **merge** on save under a lock file (`enhance-prompt-state.json.lock`, stale locks are taken over after 5 s): the newer entry wins and ids cleared on purpose stay gone
+- The profile directory is created when missing; several instances (even separate processes) on one profile **merge** on save under a lock file (`enhance-prompt-state.json.lock`, stale locks are taken over after 5 s): the newer entry wins and ids cleared on purpose stay gone. Every panel `GET` also re-reads the file: what another instance saved (list, Clear, links, usage) shows on the next poll (≤1.5 s) without a restart — there is no push channel between processes
 - Versioned schema (`version: 1`); unreadable/corrupt files start fresh instead of crashing
+- **Clear is durable** (`clearedLogs`): DELETE records a per-session watermark = the session log's length at the wipe, plus a SHA-256 digest of the covered prefix. After a restart the first GET ignores `todo/write` entries below that watermark; a newer write (or any live `todo/write`) consumes it. A log rewritten from outside invalidates the digest (fail-closed); DSH's own compaction only appends events and never rewrites the prefix. If the log was unreadable at clear time the watermark fails closed
 - 7-day retention (applied when the file is loaded), pruned to the 200 most recent top-level sessions (subagent sessions leave with their root)
-- Stores plans, live statuses and the per-session toggle preference; the auto-plan cooldown is in memory only
+- Stores plans, live statuses, clear watermarks and the per-session toggle preference; the auto-plan cooldown is in memory only
 - Close the app, reopen it — your tasks come back exactly where they stopped
 
 ---
@@ -142,17 +143,20 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `5/9+1` | completed/total (+in-progress) |
 | `~95m` | Sum of time estimates |
 | `▁ ◢ ◥ ◤ ◣` | Cycle panel position: bottom / right-bottom / right-top / left-top / left-bottom (persisted) |
-| `⌫` | Clear all tasks — **asks for confirmation**, then cancels the agent and its subagents (`agent.cancel`) |
+| `⌫` | Clear all tasks — **asks for confirmation**, then cancels the agent and its subagents (`agent.cancel`). The panel only hides after the host confirms the DELETE; a failure keeps the plan and shows the error |
 | `↳` + chip | Sub-task of a subagent (chip = agent name; indentation = depth) |
 | `MD` / `{}` | Export task log as Markdown / JSON |
 | `×` | Dismiss the panel until the next manual enhance (not persisted; a page reload shows it again) |
 | `⇠T1` | Dependency chip (task blocked until T1 completes) |
 | `[auto]` | Task auto-injected by error detection |
 | `●●●` | Effort weight (1–5) |
+| Hover tooltips | Every action button (`▾/▸`, layout, `⌫`, `MD`, `{}`, `×`), the resize handles, the header, the LIVE/PLAN badge, the progress bar and the numeric stats label (`5/9+1 · 62% · ~95m`) show a localized `title` legend on hover; `aria-label` ids stay stable |
 
 ---
 
 ## Installation
+
+Requires DeepSeek Harness `^0.3.0-rc.3` and Node.js `>=20.3` (declared in `engines`).
 
 ### Option 1: Plugin Market (Discover tab)
 
@@ -229,15 +233,15 @@ All routes live under `/plugin/enhance-prompt`:
 
 | Method | Purpose | Body / Query | Response |
 |---|---|---|---|
-| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used; `usage` = provider-reported tokens of this call) |
+| `POST` | Enhance a prompt (+ generate/merge Task Plan) | `{ text, sessionId, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` is `null` when no plan was stored; `context` = `{ workspace, messages }` actually used; `usage` = provider-reported tokens of this call) |
 | `GET` | Live Task Plan state (**strict per-session**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = composed list with subagent sub-tasks and `depth`), `{ unchanged: true }` when `since` matches, or `{ planId: null, tasks: [], todos: null, rows: [] }` when there is no plan |
 | `PATCH` | Report the Task Plan toggle preference | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Clear the session's plan + stop agent (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (also clears and cancels subagents) |
 | `OPTIONS` | Preflight (same-origin, no CORS headers) | — | `204` |
 
-Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON or empty text, `409` no active session, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
+Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON/empty text or missing/invalid `sessionId`, `404` unknown `sessionId` while other sessions live, `409` no live session at all, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
 
-Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` falls back to the most recent agent when `sessionId` is unknown; `GET` never falls back.
+Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` requires an explicit live `sessionId`; it never uses another (or the most recent) agent's session.
 
 ---
 
@@ -412,15 +416,19 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 # After editing index.js (Host): restart the app (ESM cache)
 # After editing client.js (Client): F5
 
-# Host + client tests (fake Cordis context / fake DOM, no DSH needed)
+# Full suite: host/client unit tests + all system suites (no DSH needed)
 npm test
-# Same, with the coverage table (index.js and client.js are at 100%)
+# The two large generated suites alone (enhance + taskplan)
+npm run test:system
+# Coverage on the unit/persistence/http suites (index.js and client.js at 100%); the two large generated suites above run in npm test, not here
 npm run coverage
 ```
 
+CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run coverage` on Node 24 for pushes, pull requests and manual dispatch.
+
 ## Publishing
 
-See [PUBLISHING.md](PUBLISHING.md). `npm run release` auto-bumps the patch version, publishes, commits, and pushes.
+See [PUBLISHING.md](PUBLISHING.md). Bump the version with `npm version` (which commits and tags), add its `## [x.y.z]` CHANGELOG section, then run `npm run release`. `prepublishOnly` runs `npm run coverage` and `scripts/release-guard.cjs`, which refuses a protected branch, a dirty working tree or a version without a CHANGELOG heading; the release command pushes with `--follow-tags`.
 
 ## License
 

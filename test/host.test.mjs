@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enhance-prompt-test-'))
 process.env.DSH_PROFILE_DIR = tmp
@@ -378,6 +380,21 @@ test('usage chunk is captured, returned and accumulated per session', async () =
   assert.deepEqual([u.calls, u.unreported, u.inputTokens], [1, 1, 0])
 })
 
+test('[B2] an empty model response still counts the spent call (reported usage or unreported)', async () => {
+  const h = harness({ stream: () => (async function* () { yield { type: 'usage', usage: { inputTokens: 7, outputTokens: 0 } }; yield { type: 'finish', reason: { kind: 'stop' } } })() })
+  h.addAgent('s1')
+  const r = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(r.status, 500)
+  assert.equal(r.json.error, 'The model returned an empty response.')
+  const u = (await h.get('s1')).json.usage
+  assert.deepEqual([u.calls, u.inputTokens, u.unreported], [1, 7, 0], 'the call that produced no text was still billed')
+  const h2 = harness({ stream: () => (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })() })
+  h2.addAgent('s1')
+  assert.equal((await h2.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })).status, 500)
+  const u2 = (await h2.get('s1')).json.usage
+  assert.deepEqual([u2.calls, u2.unreported], [1, 1], 'no usage chunk: counted as unreported')
+})
+
 test('client cancel (response closed) aborts the LLM call and frees the session', async () => {
   let sawAbort = false
   let started
@@ -727,6 +744,86 @@ test('⌫ clear is not resurrected from the session log on the next poll', async
   assert.deepEqual((await h.get('root')).json.rows.map((r) => r.content), ['New work'])
 })
 
+test('⌫ clear is durable: a restart does not resurrect the old log (root and subagent)', async () => {
+  const rootEvents = [{ type: 'todo/write', data: { todos: [T('From log', 'in_progress')] } }]
+  const kidEvents = [{ type: 'todo/write', data: { todos: [T('Kid from log', 'pending')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => rootEvents }, kid: { snapshotEvents: () => kidEvents } } })
+  h.addAgent('root'); h.addAgent('kid')
+  h.emit('subagent/start', { id: 'kid', parentSessionId: 'root' })
+  todoWrite(h, 'root', [T('From log', 'in_progress')])
+  todoWrite(h, 'kid', [T('Kid from log', 'pending')])
+  assert.equal((await h.get('root')).json.rows.length, 2)
+  const del = await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  assert.equal(del.status, 200)
+  h.dispose()
+  const saved = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.deepEqual(saved.clearedLogs.map(([sid]) => sid).sort(), ['kid', 'root'], 'the watermark is persisted for the root and its subagents')
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => rootEvents }, kid: { snapshotEvents: () => kidEvents } } })
+  h2.addAgent('root'); h2.addAgent('kid')
+  assert.equal((await h2.get('root')).json.planId, null, 'root stays cleared after the restart')
+  assert.equal((await h2.get('kid')).json.planId, null, 'the subagent cleared with its root stays cleared too')
+})
+
+test('a todo/write logged after a clear is accepted after a restart (watermark boundary)', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('Before clear', 'in_progress')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  events.push({ type: 'todo/write', data: { todos: [T('After clear', 'in_progress')] } })
+  h.dispose()
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['After clear'])
+  const saved = JSON.parse(fs.readFileSync(path.join(h2.profileDir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.equal(saved.clearedLogs.some(([sid]) => sid === 'root'), false, 'the watermark is consumed by the newer write')
+})
+
+test('clear persists even when snapshotEvents throws; a null watermark fails closed after a restart', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('From log', 'in_progress')] } }]
+  let reads = 0
+  const session = { snapshotEvents: () => { reads++; if (reads === 1) throw new Error('cold log'); return events } }
+  const h = harness({ sessions: { root: session } })
+  h.addAgent('root')
+  const warns = []
+  const realWarn = console.warn
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h.http('DELETE', '/plugin/enhance-prompt?session=root')).status, 200)
+  } finally {
+    console.warn = realWarn
+  }
+  assert.ok(warns.some((w) => w.includes('clear watermark read failed')), 'the unreadable watermark is logged')
+  h.dispose()
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  assert.equal((await h2.get('root')).json.planId, null, 'a missing watermark blocks the stale log')
+  todoWrite(h2, 'root', [T('New work', 'in_progress')])
+  assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['New work'], 'a live write still clears the tombstone')
+})
+
+test('loadState drops a stale todoState covered by a clear watermark, but keeps a newer state', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-clear-load-'))
+  const now = Date.now()
+  const entry = (content, updatedAt) => ({ planId: 1, rev: 1, mode: 'deep', tasks: [], todos: [T(content)], source: 'live', updatedAt })
+  fs.writeFileSync(path.join(dir, 'enhance-prompt-state.json'), JSON.stringify({
+    version: 1,
+    todoState: [['stale', entry('Stale', now - 50)], ['fresh', entry('Fresh', now + 50)]],
+    clearedLogs: [
+      ['stale', { at: now, watermark: 0 }], ['fresh', { at: now, watermark: 0 }],
+      ['bad', { watermark: 3 }], ['old', { at: now - 8 * 24 * 3600 * 1000, watermark: 0 }],
+      ['nullish', null], ['str', 'x'],
+    ],
+    taskPlanPrefs: [], subagentLinks: [], usageStats: [],
+  }))
+  const h = harness({ profile: dir })
+  h.addAgent('stale'); h.addAgent('fresh')
+  assert.deepEqual((await h.get('stale')).json.rows, [], 'a state older than its clear is ignored on load')
+  assert.deepEqual((await h.get('fresh')).json.rows.map((r) => r.content), ['Fresh'], 'a state newer than its clear is kept')
+  h.dispose()
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.deepEqual(saved.clearedLogs.map(([sid]) => sid).sort(), ['fresh', 'stale'], 'invalid/expired marks are dropped on save')
+})
+
 test('a plan appended after the first plan finished still reaches the model (dueTasks)', async () => {
   const PLAN2 = '<task_list>{"tasks":[{"id":"T1","content":"Add pagination to the list","weight":2,"dependsOn":[]},{"id":"T2","content":"Document the new endpoint","weight":1,"dependsOn":["T1"]}]}</task_list>'
   let n = 0
@@ -812,6 +909,26 @@ test('malformed bodies are rejected with 400/413, never a confusing 500', async 
   const big = await h.http('PATCH', '/plugin/enhance-prompt', JSON.stringify({ sessionId: 's1', pad: 'x'.repeat(120 * 1024) }))
   assert.equal(big.status, 413)
   assert.equal((await h.http('PATCH', '/plugin/enhance-prompt', JSON.stringify({ sessionId: 5, taskPlan: true }))).status, 200)
+})
+
+test('[A2] POST requires an explicit, live sessionId (never falls back to the most recent agent)', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  const before = h.llmCalls.length
+  const missing = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please' })
+  assert.equal(missing.status, 400)
+  assert.match(missing.json.error, /sessionId/)
+  const blank = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: '   ' })
+  assert.equal(blank.status, 400)
+  const wrongType = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 7 })
+  assert.equal(wrongType.status, 400)
+  const unknown = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 'ghost' })
+  assert.equal(unknown.status, 404)
+  assert.match(unknown.json.error, /not found/i)
+  assert.equal(h.llmCalls.length, before, 'no LLM call for a rejected session id')
+  const ok = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(ok.status, 200)
+  fakeNow += 4000 // leave the shared global rate-limit window clean for the next test
 })
 
 
@@ -1191,6 +1308,24 @@ test('[v1.8.2] a second ✨ on a prompt that was never sent replaces the first p
   assert.equal(g.planId, first.json.rev, 'the same plan, re-rolled: its identity is kept')
 })
 
+test('[B1] non-user events interleaved between two ✨ do not make an unsent plan look sent', async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })
+  h.addAgent('s1')
+  const first = await enhance(h, 'do items 1 to 4')
+  // Session-feed events that are not direct user prompts (and have no source.kind).
+  log.push(
+    { type: 'todo/write', data: { todos: [T('Model task')] } },
+    { type: 'tool/call', data: { callId: 'c1', name: 'read' } },
+    { type: 'turn/start', data: { turn: 2 } },
+  )
+  const second = await enhance(h, first.json.enhanced)
+  assert.equal(second.status, 200)
+  const g = (await h.get('s1')).json
+  assert.equal(g.planId, first.json.rev, 'the unsent plan is still re-rolled')
+  assert.deepEqual(contents(g.tasks), ['Recover the four pending items', 'Present the per-item plan'], 'not merged with the superseded plan')
+})
+
 test('[v1.8.2] once the enhanced prompt is sent, the next ✨ merges into the plan in play', async () => {
   const log = []
   const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })
@@ -1247,6 +1382,14 @@ test('[v1.8.2] the decision is read from the durable log: it survives a host res
   assert.deepEqual(contents((await old.get('s1')).json.tasks), ['Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
 })
 
+test('[B5] package.json declares the supported DSH and Node ranges', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.engines.dsh, '^0.3.0-rc.3', 'the range starts at the runtime version verified by cordis_inspect')
+  assert.equal(pkg.engines.node, '>=20.3', 'AbortSignal.any is used by the host')
+  assert.equal(pkg.repository.url, 'git+https://github.com/diegosouzacdv/dsh-enhance-prompt.git',
+    'the npm-normalized repository URL, so npm publish --dry-run no longer rewrites it ("npm pkg fix")')
+})
+
 test('[v1.8.2] market-index.json follows the format-1 rules the DSH market validates before listing anything', () => {
   // Mirrors the "Index format reference" of dsh-plugin-market-index (format 1): the market
   // rejects the whole index on the first violated rule, so every rule is asserted here offline.
@@ -1275,5 +1418,240 @@ test('[v1.8.2] market-index.json follows the format-1 rules the DSH market valid
       assert.ok(root.sortKeys && root.sortKeys[k], p.name + ': sort key ' + k + ' is declared')
       assert.ok(v === null || (typeof v === 'number' && Number.isFinite(v)), p.name + ': sort value of ' + k + ' is finite or null')
     }
+  }
+})
+
+test('[B6] swallowed bookkeeping failures leave an actionable console.warn', async () => {
+  const warns = []
+  const realWarn = console.warn
+  console.warn = (...args) => warns.push(args.map(String).join(' '))
+  try {
+    // session/event handler: a getter throws while the event is being folded
+    const feed = harness()
+    feed.addAgent('s1')
+    feed.sessionEvent('s1', 'todo/write', { get todos() { throw new Error('feed boom') } })
+    assert.ok(warns.some((w) => w.includes('session event handler failed') && w.includes('todo/write') && w.includes('feed boom')))
+
+    // workspace context builder
+    const ws = harness()
+    ws.addAgent('s1')
+    ws.ctx.workingDirectory.get = () => { throw new Error('cwd boom') }
+    assert.equal((await ws.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1', detailLevel: 'deep' })).status, 200)
+    assert.ok(warns.some((w) => w.includes('workspace context build failed') && w.includes('cwd boom')))
+
+    // conversation context builder
+    const conv = harness({ sessions: { s1: { deriveMessages: () => { throw new Error('conv boom') } } } })
+    conv.addAgent('s1')
+    assert.equal((await conv.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1', detailLevel: 'deep' })).status, 200)
+    assert.ok(warns.some((w) => w.includes('conversation context build failed') && w.includes('conv boom')))
+
+    // auto-plan inner async catch
+    const auto = harness({ stream: () => (async function* () { throw new Error('auto boom') })() })
+    auto.addAgent('s1')
+    await auto.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+    fakeNow += 6000
+    userMsg(auto, 's1', LONG + ' with extra context for the automatic plan')
+    await sleep(30)
+    assert.ok(warns.some((w) => w.includes('auto plan failed') && w.includes('auto boom')))
+  } finally {
+    console.warn = realWarn
+  }
+})
+
+test('[B3-multiprocess] overlapping writers on one profile keep the clear mark and discard stale state', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-mp-clear-'))
+  const writerA = harness({ profile: dir })
+  writerA.addAgent('s1')
+  todoWrite(writerA, 's1', [T('Old', 'in_progress')])   // flushes immediately
+  const writerB = harness({ profile: dir })              // loads the same file with s1
+  writerB.addAgent('s1'); writerB.addAgent('s2')
+  await writerA.http('DELETE', '/plugin/enhance-prompt?session=s1') // mark pending in the 500ms debounce
+  todoWrite(writerB, 's2', [T('B task')])                // second writer saves immediately, still holding stale s1
+  await sleep(650)                                        // writerA's debounced save now merges over writerB's file
+  const merged = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.ok(merged.clearedLogs.some(([sid]) => sid === 's1'), 'the mark from writerA survives writerB save')
+  assert.equal(merged.todoState.some(([sid]) => sid === 's1'), false, 'writerA did not re-import the stale state from disk')
+  writerA.dispose(); writerB.dispose()
+  const reader = harness({ profile: dir })
+  reader.addAgent('s1'); reader.addAgent('s2')
+  assert.equal((await reader.get('s1')).json.planId, null, 'restart drops the stale state covered by the mark')
+  assert.deepEqual((await reader.get('s2')).json.rows.map((r) => r.content), ['B task'])
+  reader.dispose()
+})
+
+test('[B3-multiprocess] a real second OS process writes the same profile and its entry survives the parent merge', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-mp-os-'))
+  const writer = harness({ profile: dir })
+  writer.addAgent('s1')
+  todoWrite(writer, 's1', [T('Parent task', 'in_progress')]) // immediate flush
+  const helper = fileURLToPath(new URL('./helpers/state-child.mjs', import.meta.url))
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const child = spawnSync(process.execPath, ['--import', './test/shims/register.mjs', helper, dir, 's2', 'Child task'], { cwd: root, encoding: 'utf8', timeout: 60000 })
+  assert.equal(child.status, 0, 'child exit: ' + child.status + '\n' + child.stderr)
+  const out = JSON.parse(child.stdout.trim().split(/\r?\n/).pop())
+  assert.notEqual(out.childPid, process.pid, 'the write came from a different OS process')
+  assert.equal(out.session, 's2')
+  assert.deepEqual(out.rows, ['Child task'], 'the child process saved its own session')
+  // The child's write is on disk; the still-running parent has not restarted and
+  // still holds only its own in-memory map until its next GET reads the file.
+  const live = await writer.get('s2')
+  assert.deepEqual(live.json.rows.map((r) => r.content), ['Child task'],
+    'the parent sees the child OS process write on its next GET, in memory, with no restart')
+  let saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.ok(saved.todoState.some(([sid]) => sid === 's2'), 'child state is on disk before the parent saves again')
+  todoWrite(writer, 's1', [T('Parent task', 'completed')]) // parent saves: must merge the child's entry, not drop it
+  saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.deepEqual(saved.todoState.map(([sid]) => sid).sort(), ['s1', 's2'], 'cross-process merge kept both sessions')
+  writer.dispose()
+  const reader = harness({ profile: dir })
+  reader.addAgent('s1'); reader.addAgent('s2')
+  assert.deepEqual((await reader.get('s1')).json.rows.map((r) => [r.content, r.status]), [['Parent task', 'completed']])
+  assert.deepEqual((await reader.get('s2')).json.rows.map((r) => r.content), ['Child task'])
+  reader.dispose()
+})
+
+test('[B3-guard] a rewritten session log invalidates the clear watermark (fail closed) and a live write recovers', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('Old', 'in_progress')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  h.dispose()
+  events[0] = { type: 'todo/write', data: { todos: [T('Rewritten', 'in_progress')] } }
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h2.get('root')).json.planId, null, 'a compacted/rewritten log is not trusted')
+    assert.ok(warns.some((w) => w.includes('clear watermark invalidated by a rewritten session log')))
+    todoWrite(h2, 'root', [T('Fresh', 'in_progress')])
+    assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['Fresh'], 'a live write still recovers')
+  } finally {
+    console.warn = realWarn
+  }
+})
+
+test('[B3-guard] a pre-digest clear mark fails closed with the documented warning and a live write recovers', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-clear-nodigest-'))
+  const now = Date.now()
+  fs.writeFileSync(path.join(dir, 'enhance-prompt-state.json'), JSON.stringify({
+    version: 1, todoState: [], taskPlanPrefs: [], subagentLinks: [], usageStats: [],
+    clearedLogs: [['root', { at: now, watermark: 1 }]], // old mark: no digest
+  }))
+  const events = [{ type: 'todo/write', data: { todos: [T('Old', 'in_progress')] } }]
+  const h = harness({ profile: dir, sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h.get('root')).json.planId, null, 'an old mark without a digest is not trusted')
+    assert.ok(warns.some((w) => w.includes('clear watermark invalidated by a rewritten session log')), 'the documented warning is emitted')
+    todoWrite(h, 'root', [T('Fresh', 'in_progress')])
+    assert.deepEqual((await h.get('root')).json.rows.map((r) => r.content), ['Fresh'], 'a live todo/write still recovers')
+  } finally {
+    console.warn = realWarn
+  }
+})
+
+test('[B3-live-sync] a GET adopts a newer write from another instance on the same profile without a restart', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-live-sync-'))
+  const a = harness({ profile: dir })
+  a.addAgent('s1')
+  todoWrite(a, 's1', [T('From A', 'in_progress')])       // immediate flush
+  const b = harness({ profile: dir })
+  b.addAgent('s1')                                        // loads the file at apply time
+  todoWrite(b, 's1', [T('From B', 'completed')])          // newer stamp, saved to the shared file
+  const seen = await a.get('s1')
+  assert.deepEqual(seen.json.rows.map((r) => [r.content, r.status]), [['From B', 'completed']],
+    'A sees the B write on its next GET, in memory, with no restart')
+  a.dispose()
+  b.dispose()
+})
+
+test('[B3-live-sync] another instance\'s Clear is seen on the next GET, and a newer write from it ends the clear', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-live-clear-'))
+  const a = harness({ profile: dir })
+  a.addAgent('s1')
+  todoWrite(a, 's1', [T('Before', 'in_progress')])
+  const b = harness({ profile: dir })
+  b.addAgent('s1')                                        // has the Before rows in memory
+  await a.http('DELETE', '/plugin/enhance-prompt?session=s1')
+  await sleep(650)                                        // A's debounced save lands
+  const cleared = await b.get('s1')
+  assert.equal(cleared.json.planId, null, 'B drops its stale rows after the other instance cleared the session')
+  assert.deepEqual(cleared.json.rows, [])
+  todoWrite(b, 's1', [T('Reborn', 'in_progress')])       // newer than the clear mark: consumes it, flushes
+  const seen = await a.get('s1')
+  assert.deepEqual(seen.json.rows.map((r) => r.content), ['Reborn'],
+    'A adopts a write newer than its own clear mark instead of staying empty')
+  a.dispose()
+  b.dispose()
+})
+
+test('[B3-guard] a DSH-style compaction appends surface replacements and keeps the raw clear watermark valid', async () => {
+  // Shape taken from DSH 0.3.0-rc.3 dsh-compaction-basic: compaction/start, a log-only
+  // compaction/summary, a user/message checkpoint with surfaceOp replace, compaction/end.
+  // The raw events stay in the log; the prefix the digest covers is never rewritten.
+  const events = [
+    { type: 'user/message', seq: 0, time: 1, data: { content: 'hi' } },
+    { type: 'todo/write', seq: 1, time: 2, data: { todos: [T('Old', 'in_progress')] } },
+  ]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  h.dispose()
+  events.push(
+    { type: 'compaction/start', seq: 2, time: 3, data: {} },
+    { type: 'compaction/summary', seq: 3, time: 4, data: {} },
+    { type: 'user/message', seq: 4, time: 5, data: { content: [{ type: 'text', text: 'summary' }] }, surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 } },
+    { type: 'compaction/end', seq: 5, time: 6, data: {} },
+  )
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  assert.equal((await h2.get('root')).json.planId, null,
+    'the cleared todo/write is still below the watermark after DSH compaction appended to the log')
+  events.push({ type: 'todo/write', seq: 6, time: 7, data: { todos: [T('Fresh', 'in_progress')] } })
+  assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['Fresh'])
+  h2.dispose()
+})
+
+test('[C3] an auto plan still in flight at dispose does not write a plan after unload', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const h = harness({ stream: () => (async function* () {
+    await gate
+    yield { type: 'text-delta', text: PLAN }
+    yield { type: 'finish' }
+  })() })
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  fakeNow += 6000
+  userMsg(h, 's1', LONG + ' with extra context for the automatic plan')
+  await sleep(10)
+  h.dispose()
+  release()
+  await sleep(20)
+  const saved = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.equal(saved.todoState.some(([sid]) => sid === 's1'), false, 'no plan was persisted after dispose')
+})
+
+test('[C2] a transient session-log failure is retried on the next GET', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('Recovered', 'in_progress')] } }]
+  let reads = 0
+  const h = harness({ sessions: { s1: { snapshotEvents: () => { reads++; if (reads === 1) throw new Error('cold log'); return events } } } })
+  h.addAgent('s1')
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h.get('s1')).json.planId, null, 'first GET: the log is not readable yet')
+    assert.ok(warns.some((w) => w.includes('session log read failed')))
+    const second = await h.get('s1')
+    assert.deepEqual(second.json.rows.map((r) => r.content), ['Recovered'], 'the next GET retries and reconciles')
+    assert.equal(reads, 2)
+  } finally {
+    console.warn = realWarn
   }
 })

@@ -63,6 +63,17 @@ window.__ModuleLoader__.load({
           return /^pt/i.test(navigator.language || 'en') ? 'pt' : 'en';
         }
 
+        // Served UI dictionary lookup (B4): a valid translated string wins, otherwise
+        // the embedded English fallback keeps the UI usable while the dict loads.
+        function uiText(dict, key, fallback) {
+          return dict && typeof dict[key] === 'string' ? dict[key] : fallback;
+        }
+        function uiTemplate(dict, key, fallback, values) {
+          var text = uiText(dict, key, fallback);
+          for (var name in values) text = text.split('{' + name + '}').join(String(values[name]));
+          return text;
+        }
+
         function downloadFile(name, content, mime) {
           try {
             var blob = new Blob([content], { type: mime });
@@ -270,6 +281,12 @@ window.__ModuleLoader__.load({
           var servedUi = su[0], setServedUi = su[1];
           // Change marker of the last applied snapshot (lets the Host skip unchanged polls).
           var stampRef = React.useRef(null);
+          // Clear feedback (C6): the DELETE is awaited; a failure keeps the panel and
+          // explains why. `clearing` also stops a second DELETE while one is in flight.
+          var cc = React.useState(null);
+          var clearError = cc[0], setClearError = cc[1];
+          var cq = React.useState(false);
+          var clearing = cq[0], setClearing = cq[1];
 
           // Follow the Task Plan toggle from the composer card.
           React.useEffect(function() {
@@ -311,8 +328,16 @@ window.__ModuleLoader__.load({
 
           // Poll the Host for this session's Task Plan (strict per-session).
           React.useEffect(function() {
+            // No Task Plan, or the host chose `panel: off`: there is nothing to poll.
+            if (!taskPlanOn || panelOff) return undefined;
             var stopped = false;
+            var id = null;
             stampRef.current = null;
+            // A new session must never render the previous session's snapshot: clear it
+            // before the first poll of the new id returns (C7).
+            setState(null);
+            setDismissedRev(null);
+            setClearError(null);
             function poll() {
               var since = stampRef.current ? '&since=' + encodeURIComponent(stampRef.current) : '';
               fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || '') + since, {
@@ -360,10 +385,27 @@ window.__ModuleLoader__.load({
                   console.warn('[enhance-prompt] Task Plan poll failed: ' + (err && err.message ? err.message : String(err)));
                 });
             }
-            poll();
-            var id = setInterval(poll, 1500);
-            return function() { stopped = true; clearInterval(id); };
-          }, [sessionId]);
+            function stopTimer() {
+              if (id !== null) { clearInterval(id); id = null; }
+            }
+            function start() {
+              if (document.hidden) return;
+              stopTimer();
+              poll();
+              id = setInterval(poll, 1500);
+            }
+            function onVisibility() {
+              if (document.hidden) stopTimer();
+              else start();
+            }
+            start();
+            document.addEventListener('visibilitychange', onVisibility);
+            return function() {
+              stopped = true;
+              stopTimer();
+              document.removeEventListener('visibilitychange', onVisibility);
+            };
+          }, [sessionId, taskPlanOn, panelOff]);
 
           function cycleLayout() {
             var idx = LAYOUTS.indexOf(layout);
@@ -462,22 +504,38 @@ window.__ModuleLoader__.load({
             });
           }
 
-          function clearAll() {
+          function clearFailedText() {
+            return uiText(servedUi, 'panel.clearFailed', 'Could not clear the task list');
+          }
+
+          async function clearAll() {
+            if (clearing) return;
             var ok = false;
             try {
-              ok = window.confirm(
-                'Apagar TODAS as tasks desta sessão?\n\n' +
-                'Isso cancela o plano atual e tenta parar o trabalho do agente.\n' +
-                'Esta ação não pode ser desfeita.'
-              );
+              ok = window.confirm(uiText(servedUi, 'panel.confirmClear',
+                'Delete ALL tasks in this session?\n\nThis cancels the current plan and tries to stop the agent\'s work.\nThis action cannot be undone.'));
               // Deliberate asymmetry (S-3): a confirm dialog that fails to open cancels a
               // DESTRUCTIVE action (fail closed) — never wipe the session plan by accident.
             } catch (e) { ok = false; }
             if (!ok) return;
-            fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' })
-              .catch(function() { /* ignore */ });
-            stampRef.current = null;
-            setState(null);
+            setClearError(null);
+            setClearing(true);
+            try {
+              var response = await fetch('/plugin/enhance-prompt?session=' + encodeURIComponent(sessionId || ''), { method: 'DELETE' });
+              if (!response.ok) {
+                setClearError(clearFailedText() + ' (HTTP ' + response.status + ')');
+                console.warn('[enhance-prompt] Task Plan clear failed: HTTP ' + response.status);
+                return;
+              }
+              stampRef.current = null;
+              setState(null);
+            } catch (err) {
+              var reason = (err && err.message) || String(err);
+              setClearError(clearFailedText() + ' ' + reason);
+              console.warn('[enhance-prompt] Task Plan clear failed: ' + reason);
+            } finally {
+              setClearing(false);
+            }
           }
 
           function exportMd() {
@@ -607,6 +665,10 @@ window.__ModuleLoader__.load({
           }
           var visibleRows = rows.length > MAX_RENDER ? rows.slice(winStart, winStart + MAX_RENDER) : rows;
           var hiddenCount = rows.length - visibleRows.length;
+          var statsTitle = uiText(servedUi, 'panel.statsTitle', 'Legend: completed/planned (+ in progress) · weighted progress · time estimate (minutes)');
+          var toggleTitle = expanded ? uiText(servedUi, 'panel.collapse', 'Collapse task list') : uiText(servedUi, 'panel.expand', 'Expand task list');
+          var liveTitle = uiText(servedUi, 'panel.liveTitle', "Statuses come from the model's actual todo_write calls");
+          var planTitle = uiText(servedUi, 'panel.planTitle', 'Generated plan, not yet tracked by the model');
 
           var panel = h('div', { style: panelStyle },
             // Header
@@ -619,19 +681,20 @@ window.__ModuleLoader__.load({
               // (flex: 1) fills the remaining width, so there is nothing to centre there.
               style: { display: 'flex', alignItems: 'center', flexWrap: isSide ? 'wrap' : 'nowrap', rowGap: isSide ? 6 : 0, gap: 9, justifyContent: isSide ? 'center' : 'flex-start', padding: '10px 14px', cursor: 'pointer', flexShrink: 0 },
               onClick: function() { setExpandedOverride(!expanded); },
+              title: toggleTitle,
             },
               h('svg', { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'var(--dsw-alias-state-warn-primary)', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 60%, transparent))', flexShrink: 0 } },
                 h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent)' })),
-              h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, servedUi && typeof servedUi['panel.title'] === 'string' ? servedUi['panel.title'] : 'Task Plan'),
+              h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, uiText(servedUi, 'panel.title', 'Task Plan')),
               isLive
-                ? h('span', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
+                ? h('span', { title: liveTitle, style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
                     h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
                     'LIVE')
-                : h('span', { style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
+                : h('span', { title: planTitle, style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
               // Expand/collapse — alone on the left side
-              iconBtn('toggle', expanded ? 'Collapse task list' : 'Expand task list', function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
+              iconBtn('toggle', toggleTitle, function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),
               // Weighted progress bar
-              h('div', { style: { flex: 1, height: 10, borderRadius: 5, background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent)', overflow: 'hidden', minWidth: 40 } },
+              h('div', { title: statsTitle, style: { flex: 1, height: 10, borderRadius: 5, background: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent)', overflow: 'hidden', minWidth: 40 } },
                 h('div', { style: {
                   width: pct + '%', height: '100%', borderRadius: 5,
                   background: allDone
@@ -642,20 +705,27 @@ window.__ModuleLoader__.load({
                     : '0 0 5px color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, transparent)',
                   transition: 'width 0.5s ease',
                 } })),
-              h('span', { style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
+              h('span', { title: statsTitle, style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
               state.usage && state.usage.calls
                 ? h('span', {
-                    title: usageTitle(state.usage),
+                    title: usageTitle(state.usage, servedUi),
                     style: { fontFamily: 'monospace', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 },
                   }, '\u26a1' + fmtTokens((state.usage.inputTokens || 0) + (state.usage.outputTokens || 0)))
                 : null,
-              iconBtn('layout', 'Panel position: ' + LAYOUT_LABEL[layout] + '. Click to change.', cycleLayout, LAYOUT_GLYPH[layout], 'var(--dsw-alias-brand-primary)'),
-              iconBtn('clear', 'Clear all tasks and stop the agent (asks for confirmation)', clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
-              iconBtn('export-md', 'Export task log as Markdown', exportMd, 'MD'),
-              iconBtn('export-json', 'Export task log as JSON', exportJson, '{}'),
-              iconBtn('close', 'Dismiss this task plan', function() { setDismissedRev(state.rev); }, '×'),
+              iconBtn('layout', uiTemplate(servedUi, 'panel.layoutTitle', 'Panel position: {layout}. Click to change.', {
+                layout: uiText(servedUi, 'layout.' + layout, LAYOUT_LABEL[layout]),
+              }), cycleLayout, LAYOUT_GLYPH[layout], 'var(--dsw-alias-brand-primary)'),
+              iconBtn('clear', uiText(servedUi, 'panel.clear', 'Clear all tasks and stop the agent (asks for confirmation)'), clearAll, '⌫', 'var(--dsw-alias-state-error-primary)'),
+              iconBtn('export-md', uiText(servedUi, 'panel.exportMd', 'Export task log as Markdown'), exportMd, 'MD'),
+              iconBtn('export-json', uiText(servedUi, 'panel.exportJson', 'Export task log as JSON'), exportJson, '{}'),
+              iconBtn('close', uiText(servedUi, 'panel.dismiss', 'Dismiss this task plan'), function() { setDismissedRev(state.rev); }, '×'),
             ),
+
+            clearError ? h('div', {
+              role: 'alert',
+              style: { padding: '6px 14px 8px', fontSize: 11, lineHeight: 1.4, color: 'var(--dsw-alias-state-error-primary)' },
+            }, clearError) : null,
 
             // Rows
             expanded ? h('div', { style: { maxHeight: listMaxHeight, overflowY: 'auto', padding: '6px 14px 10px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
@@ -686,44 +756,46 @@ window.__ModuleLoader__.load({
                       color: row.status === 'completed' ? 'var(--dsw-alias-label-secondary)' : isAuto ? 'var(--dsw-alias-state-error-primary)' : row.status === 'in_progress' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-primary)',
                     },
                   },
-                    depth > 0 ? h('span', { title: 'Sub-task depth ' + depth, style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', marginRight: 4 } }, depth > 12 ? '↳' + depth : '↳') : null,
+                    depth > 0 ? h('span', { title: uiText(servedUi, 'panel.depth', 'Sub-task depth ') + depth, style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', marginRight: 4 } }, depth > 12 ? '↳' + depth : '↳') : null,
                     h('span', { style: { fontFamily: 'monospace', fontSize: 11, color: isAuto ? 'var(--dsw-alias-state-error-primary)' : accent, marginRight: 6 } }, row.id),
                     row.content,
                     row.agent ? h('span', {
-                      title: 'Subagent ' + row.agent,
+                      title: uiText(servedUi, 'panel.subagent', 'Subagent ') + row.agent,
                       style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-brand-primary)', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
                     }, row.agent) : null,
                     isAuto ? h('span', {
-                      title: 'Auto-injected by error detection',
+                      title: uiText(servedUi, 'panel.autoInjected', 'Auto-injected by error detection'),
                       style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-state-error-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent)', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' },
                     }, 'auto') : null),
                   deps.length ? h('span', {
-                    title: 'Depends on: ' + deps.join(', '),
+                    title: uiText(servedUi, 'panel.dependsOn', 'Depends on: ') + deps.join(', '),
                     style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-brand-primary)', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 25%, transparent)', borderRadius: 4, padding: '1px 5px', whiteSpace: 'nowrap', flexShrink: 0, marginTop: 1 },
                   }, '⇠' + deps.join(',')) : null,
                   row.estimate ? h('span', {
-                    title: 'Estimated ~' + row.estimate + ' min',
+                    title: uiTemplate(servedUi, 'panel.estimated', 'Estimated ~{n} min', { n: row.estimate }),
                     style: { fontFamily: 'monospace', fontSize: 10, color: 'var(--dsw-alias-label-secondary)', flexShrink: 0, marginTop: 2 },
                   }, '~' + row.estimate + 'm') : null,
                   h('span', {
-                    title: 'Effort weight ' + row.weight + '/5',
+                    title: uiTemplate(servedUi, 'panel.effort', 'Effort weight {n}/5', { n: row.weight }),
                     style: { fontFamily: 'monospace', fontSize: 10, color: 'color-mix(in srgb, var(--dsw-alias-label-secondary) 70%, transparent)', flexShrink: 0, marginTop: 2, letterSpacing: '-1px' },
                   }, '●'.repeat(row.weight)),
                 );
               }),
               hiddenCount > 0 ? h('div', { style: { fontFamily: 'monospace', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', padding: '6px 0', textAlign: 'center' } },
-                '… ' + hiddenCount + ' more tasks (showing ' + (winStart + 1) + '–' + (winStart + visibleRows.length) + ' of ' + rows.length + '; export for the full list)') : null,
+                uiTemplate(servedUi, 'panel.moreTasks', '… {n} more tasks (showing {from}–{to} of {total}; export for the full list)', {
+                  n: hiddenCount, from: winStart + 1, to: winStart + visibleRows.length, total: rows.length,
+                })) : null,
             ) : null,
 
             // Resize handles (side layouts only): only the free edges get one — an anchored edge
             // never moves, so a handle there would be misleading. Corner (where the two free
             // edges meet) = both axes; free vertical edge = width; free horizontal edge = height.
-            isSide ? resizeHandle('resize-corner', 'Drag to resize (double-click: default size)', 'corner',
+            isSide ? resizeHandle('resize-corner', uiText(servedUi, 'panel.resizeCorner', 'Drag to resize (double-click: default size)'), 'corner',
               anchor === 'rb' ? { left: 0, top: 0 } : anchor === 'rt' ? { left: 0, bottom: 0 } : anchor === 'lt' ? { right: 0, bottom: 0 } : { right: 0, top: 0 },
               { width: 18, height: 18, cursor: anchor === 'rb' || anchor === 'lt' ? 'nwse-resize' : 'nesw-resize' }) : null,
-            isSide ? resizeHandle('resize-edge-v', 'Drag to resize width', freeV,
+            isSide ? resizeHandle('resize-edge-v', uiText(servedUi, 'panel.resizeWidth', 'Drag to resize width'), freeV,
               freeV === 'left' ? { left: 0 } : { right: 0 }, { top: 0, bottom: 0, width: 6, cursor: 'ew-resize' }) : null,
-            isSide ? resizeHandle('resize-edge-h', 'Drag to resize height', freeH,
+            isSide ? resizeHandle('resize-edge-h', uiText(servedUi, 'panel.resizeHeight', 'Drag to resize height'), freeH,
               freeH === 'bottom' ? { bottom: 0 } : { top: 0 }, { left: 0, right: 0, height: 6, cursor: 'ns-resize' }) : null,
 
             h('style', null,
@@ -756,14 +828,15 @@ window.__ModuleLoader__.load({
           n = Number(n) || 0;
           return n >= 1000 ? (Math.round(n / 100) / 10) + 'k' : String(n);
         }
-        function usageTitle(u) {
+        function usageTitle(u, dict) {
           /* node:coverage ignore next 2 */ // unreachable: the usage chip is only rendered when state.usage.calls is truthy
           if (!u) return '';
-          return 'LLM calls by this plugin: ' + (u.calls || 0) + (u.autoCalls ? ' (' + u.autoCalls + ' auto plans)' : '') +
-            ' · in ' + fmtTokens(u.inputTokens) + ' · out ' + fmtTokens(u.outputTokens) +
-            (u.reasoningTokens ? ' · reasoning ' + fmtTokens(u.reasoningTokens) : '') +
-            (u.unreported ? ' · ' + u.unreported + ' call(s) without usage report' : '') +
-            '. Provider-reported; these calls are not counted by the session token meter.';
+          var text = uiTemplate(dict, 'usage.base', 'LLM calls by this plugin: {calls}', { calls: u.calls || 0 });
+          if (u.autoCalls) text += uiTemplate(dict, 'usage.auto', ' ({n} auto plans)', { n: u.autoCalls });
+          text += uiTemplate(dict, 'usage.tokens', ' · in {in} · out {out}', { in: fmtTokens(u.inputTokens), out: fmtTokens(u.outputTokens) });
+          if (u.reasoningTokens) text += uiTemplate(dict, 'usage.reasoning', ' · reasoning {n}', { n: fmtTokens(u.reasoningTokens) });
+          if (u.unreported) text += uiTemplate(dict, 'usage.unreported', ' · {n} call(s) without usage report', { n: u.unreported });
+          return text + uiText(dict, 'usage.footer', '. Provider-reported; these calls are not counted by the session token meter.');
         }
 
         // Reads the semantic draft through the documented `useInput` hook. It lives in its
@@ -894,10 +967,21 @@ window.__ModuleLoader__.load({
             if (!bridged) return undefined;
             /* node:coverage ignore next */ // unreachable: bridged comes from the documented slot API, which provides inputActions.setDraft together with useInput
             if (!inputActions || !inputActions.setDraft) return undefined;
+            // Only fields outside the composer keep their native Ctrl+Z (C5): a focused
+            // input/textarea/contenteditable that is not the composer editor is not ours.
+            function ownsUndo(ev) {
+              var el = (ev && ev.target) || document.activeElement;
+              if (!el) return true;
+              var editable = el.closest('input, textarea, [contenteditable="true"], [role="textbox"]');
+              if (!editable) return true;
+              return !!editable.closest('[data-lexical-editor="true"], [class*="composer"]');
+            }
             function onUndoKey(e) {
+              if (!ownsUndo(e)) return;
               if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && undoRef.current !== null) {
                 var snapshot = undoRef.current;
                 undoRef.current = null;
+                e.preventDefault();
                 inputActions.setDraft(snapshot);
               }
             }
@@ -914,7 +998,7 @@ window.__ModuleLoader__.load({
             if (bridged && bridge.chips > 0) {
               var okChips = true;
               try {
-                okChips = window.confirm('Seu rascunho tem ' + bridge.chips + ' refer\u00eancia(s) (@). O aprimoramento as converte em texto simples. Continuar?');
+                okChips = window.confirm(uiTemplate(uiStrings, 'confirm.chips', 'Your draft has {n} reference(s) (@). Enhancing turns them into plain text. Continue?', { n: bridge.chips }));
                 // S-3: applying the enhancement is non-destructive (the original text is in
                 // this message and undoable), so a failed dialog proceeds instead of wedging the flow.
               } catch (e) { okChips = true; }
@@ -950,7 +1034,7 @@ window.__ModuleLoader__.load({
               try {
                 data = JSON.parse(responseText);
               } catch (parseErr) {
-                var errMsg = 'Server returned invalid response (HTTP ' + response.status + '): ' + responseText.substring(0, 200);
+                var errMsg = uiTemplate(uiStrings, 'error.invalidResponse', 'Server returned invalid response (HTTP {status}): {body}', { status: response.status, body: responseText.substring(0, 200) });
                 setError(errMsg);
                 if (inputActions && inputActions.notify) {
                   inputActions.notify('error', errMsg);
@@ -964,13 +1048,13 @@ window.__ModuleLoader__.load({
                 var latest = bridgeRef.current;
                 if (!bridgeFailed && latest) {
                   if (latest.phase !== 'plain') {
-                    setError('O rascunho foi enviado ou bloqueado durante o aprimoramento; resultado descartado.');
+                    setError(uiText(uiStrings, 'error.draftBlocked', 'The draft was sent or blocked during the enhancement; result discarded.'));
                     return;
                   }
                   if (latest.draft.trim() !== draft) {
                     var okReplace = true;
                     try {
-                      okReplace = window.confirm('Voc\u00ea editou o rascunho enquanto o aprimoramento rodava. Substituir pelo texto aprimorado?');
+                      okReplace = window.confirm(uiText(uiStrings, 'confirm.replace', 'You edited the draft while the enhancement was running. Replace it with the enhanced text?'));
                       // S-3: non-destructive replace (the pre-enhance snapshot is one Ctrl+Z away),
                       // so a failed dialog proceeds instead of wedging the flow.
                     } catch (e) { okReplace = true; }
@@ -983,7 +1067,7 @@ window.__ModuleLoader__.load({
                   inputActions.setDraft(data.enhanced);
                 }
                 if (data.truncated) {
-                  setWarn('Resposta cortada pelo limite de sa\u00edda (maxOutputTokens): revise o final do prompt.');
+                  setWarn(uiText(uiStrings, 'warn.truncated', 'The model response was cut by maxOutputTokens: review the end of the prompt.'));
                 }
               } else {
                 var errMsg = data.error || ('HTTP ' + response.status);
@@ -1004,7 +1088,9 @@ window.__ModuleLoader__.load({
               if (!controller.signal.aborted) {
                 setLoading(false);
               }
-              abortRef.current = null;
+              // A late finally from an aborted request must not drop the newer request's
+              // controller (C1): only clear the slot while it is still ours.
+              if (abortRef.current === controller) abortRef.current = null;
             }
           }
 
@@ -1057,9 +1143,9 @@ window.__ModuleLoader__.load({
 
           // BR-156: the served 'spark.tooltip' replaces the Deep/Quick base of the
           // tooltip; the loading title and the usage/call suffixes stay composed here.
-          var tooltipBase = uiStrings
-            ? uiStrings['spark.tooltip']
-            : (detailMode === 'deep' ? 'Enhance prompt (Deep: full context grounding)' : 'Enhance prompt (Quick: fast expansion)');
+          var tooltipBase = detailMode === 'deep'
+            ? uiText(uiStrings, 'spark.tooltip', 'Enhance prompt (Deep: full context grounding)')
+            : uiText(uiStrings, 'spark.tooltipQuick', 'Enhance prompt (Quick: fast expansion)');
 
           // Theme-driven neon card (follows the applied DSH theme)
           var neonColor = detailMode === 'deep'
@@ -1118,9 +1204,9 @@ window.__ModuleLoader__.load({
                 setDetailMode(detailMode === 'deep' ? 'quick' : 'deep');
               },
               title: detailMode === 'deep'
-                ? 'Mode: Deep (full context grounding). Click to switch to Quick.'
-                : 'Mode: Quick (fast, no context). Click to switch to Deep.',
-              'aria-label': 'Toggle enhancement detail level',
+                ? uiText(uiStrings, 'detail.deep', 'Mode: Deep (full context grounding). Click to switch to Quick.')
+                : uiText(uiStrings, 'detail.quick', 'Mode: Quick (fast, no context). Click to switch to Deep.'),
+              'aria-label': uiText(uiStrings, 'detail.aria', 'Toggle enhancement detail level'),
               style: {
                 display: 'flex',
                 alignItems: 'center',
@@ -1147,11 +1233,11 @@ window.__ModuleLoader__.load({
               onClick: handleClick,
               disabled: !canEnhance && !loading,
               title: (loading
-                ? 'Cancel enhancement'
+                ? uiText(uiStrings, 'button.cancel', 'Cancel enhancement')
                 : tooltipBase) +
-                (lastUsage ? ' — last call: in ' + fmtTokens(lastUsage.inputTokens) + ' / out ' + fmtTokens(lastUsage.outputTokens) + ' tokens' : '') +
-                (!loading ? ' — uses one extra model call' : ''),
-              'aria-label': loading ? 'Cancel enhancement' : 'Enhance prompt',
+                (lastUsage ? uiTemplate(uiStrings, 'button.lastCall', ' — last call: in {in} / out {out} tokens', { in: fmtTokens(lastUsage.inputTokens), out: fmtTokens(lastUsage.outputTokens) }) : '') +
+                (!loading ? uiText(uiStrings, 'button.extraCall', ' — uses one extra model call') : ''),
+              'aria-label': loading ? uiText(uiStrings, 'button.cancel', 'Cancel enhancement') : uiText(uiStrings, 'button.label', 'Enhance prompt'),
               style: {
                 display: 'flex',
                 alignItems: 'center',
@@ -1188,9 +1274,9 @@ window.__ModuleLoader__.load({
                 reportTaskPlanPref(sessionId, next);
               },
               title: taskPlanOn
-                ? 'Task Plan: ON — enhancements create/update a live task list; substantial prompts may also get a small background plan (extra tokens). Click to disable.'
-                : 'Task Plan: OFF — enhancements only rewrite the prompt. Click to enable.',
-              'aria-label': 'Toggle Task Plan',
+                ? uiText(uiStrings, 'button.taskPlanOn', 'Task Plan: ON — enhancements create/update a live task list; substantial prompts may also get a small background plan (extra tokens). Click to disable.')
+                : uiText(uiStrings, 'button.taskPlanOff', 'Task Plan: OFF — enhancements only rewrite the prompt. Click to enable.'),
+              'aria-label': uiText(uiStrings, 'taskPlan.aria', 'Toggle Task Plan'),
               style: {
                 display: 'flex',
                 alignItems: 'center',

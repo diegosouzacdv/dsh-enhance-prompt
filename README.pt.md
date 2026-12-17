@@ -25,7 +25,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **Preservação de erros** — mensagens de erro, warnings e stack traces no seu input são preservados **verbatim** em um bloco marcado
 - **Comando de barra** — `/enhance <texto>` direto no composer
 - **Usa o modelo da sessão** — sem API key separada; herda provider/modelo do seletor do composer
-- **Desfazer** — Ctrl+Z (⌘Z no macOS) restaura o prompt original após um aprimoramento (one-shot; um novo ✨ substitui o snapshot; funciona quando o composer expõe o hook `useInput` — no modo fallback por DOM não há desfazer)
+- **Desfazer** — Ctrl+Z (⌘Z no macOS) restaura o prompt original após um aprimoramento (one-shot; um novo ✨ substitui o snapshot; funciona quando o composer expõe o hook `useInput` — no modo fallback por DOM não há desfazer; outros campos de texto focados mantêm o próprio Ctrl+Z)
 
 ### Task Plan (a parte que o Roo/Zoo Code não tem)
 - **📋 Rastreamento ao vivo** — o painel marca tarefas `pendente → em progresso → concluída` em tempo real, fazendo fold das chamadas `todo_write` do modelo e dos eventos `todo/write` autoritativos da sessão
@@ -93,17 +93,18 @@ modelo chama todo_write ──> evento tool/call (espelho instantâneo)
 | Auto-plano (qualquer mensagem direta, toggle ligado) | Mesmo merge do aprimoramento manual, em background; cooldown de 5 s por sessão. Geração sem tasks é grátis: não registra usage nem consome cooldown/teto |
 | Modelo limpa a lista (`todo_write` com `[]`) | O painel se esconde e as tasks planejadas são descartadas |
 | Subagente inicia | A lista dele é ligada sob a task ativa do pai (mantida ao retomar) |
-| ⌫ Limpar (com confirmação) | Apaga o plano da sessão **e** tenta parar o agente (best-effort) |
+| ⌫ Limpar (com confirmação) | Apaga o plano da sessão **e** tenta parar o agente (best-effort); a limpeza é durável — um restart mantém o plano apagado até o modelo escrever uma lista nova |
 
 ### Persistência
 
 O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 - Escrita **atômica** (arquivo tmp por processo + rename); o `todo/write` do modelo e todo plano armazenado são gravados **na hora**, então um kill forçado nunca os perde. As demais mudanças (contadores de uso, preferências do toggle) usam debounce de 500 ms e são gravadas no unload do plugin
-- O diretório do profile é criado se não existir; várias instâncias (até em processos separados) no mesmo profile **mesclam** ao salvar sob um arquivo de trava (`enhance-prompt-state.json.lock`; trava abandonada é assumida após 5 s): vence a entrada mais nova e ids apagados de propósito não voltam
+- O diretório do profile é criado se não existir; várias instâncias (até em processos separados) no mesmo profile **mesclam** ao salvar sob um arquivo de trava (`enhance-prompt-state.json.lock`; trava abandonada é assumida após 5 s): vence a entrada mais nova e ids apagados de propósito não voltam. Cada `GET` do painel também relê o arquivo: o que outra instância gravou (lista, Clear, vínculos, uso) aparece no próximo poll (≤1,5 s) sem restart — não há push entre processos
 - Schema versionado (`version: 1`); arquivo ilegível/corrompido começa limpo em vez de quebrar
+- **Clear durável** (`clearedLogs`): o DELETE grava um watermark por sessão = tamanho do log da sessão no momento da limpeza, mais um digest SHA-256 do prefixo coberto. Depois de um restart, o primeiro GET ignora entradas `todo/write` abaixo desse watermark; uma escrita mais nova (ou qualquer `todo/write` ao vivo) o consome. Um log reescrito por fora invalida o digest (fail-closed); a compactação nativa do DSH só anexa eventos e não reescreve o prefixo. Se o log não pôde ser lido na limpeza, o watermark falha fechado
 - Retenção de 7 dias (aplicada ao carregar o arquivo), limitado às 200 sessões-raiz mais recentes (sessões de subagentes saem junto com a raiz)
-- Guarda planos, status ao vivo e a preferência do toggle por sessão; o cooldown do auto-plano fica só em memória
+- Guarda planos, status ao vivo, watermarks de Clear e a preferência do toggle por sessão; o cooldown do auto-plano fica só em memória
 - Feche o app, reabra — suas tasks voltam exatamente de onde pararam
 
 ---
@@ -142,17 +143,20 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 | `5/9+1` | concluídas/total (+em progresso) |
 | `~95m` | Soma das estimativas de tempo |
 | `▁ ◢ ◥  ◣` | Cicla a posição: abaixo / direita-baixo / direita-cima / esquerda-cima / esquerda-baixo (persistido) |
-| `⌫` | Limpar todas as tasks — **pede confirmação** e cancela o agente e seus subagentes (`agent.cancel`) |
+| `⌫` | Limpar todas as tasks — **pede confirmação** e cancela o agente e seus subagentes (`agent.cancel`). O painel só some depois que o host confirma o DELETE; em falha o plano é mantido e o erro aparece |
 | `↳` + chip | Sub-task de um subagente (chip = nome do agente; indentação = profundidade) |
 | `MD` / `{}` | Exporta o log em Markdown / JSON |
 | `×` | Dispensa o painel até o próximo aprimoramento manual (não persistido; recarregar a página o mostra de novo) |
 | `⇠T1` | Chip de dependência (bloqueada até T1 concluir) |
 | `[auto]` | Task auto-injetada pela detecção de erros |
 | `●●●` | Peso de esforço (1–5) |
+| Tooltips ao hover | Todo botão de ação (`▾/▸`, layout, `⌫`, `MD`, `{}`, `×`), os handles de resize, o header, o selo LIVE/PLAN, a barra de progresso e o label numérico (`5/9+1 · 62% · ~95m`) mostram uma legenda localizada via `title`; os ids de `aria-label` ficam estáveis |
 
 ---
 
 ## Instalação
+
+Requer DeepSeek Harness `^0.3.0-rc.3` e Node.js `>=20.3` (declarado em `engines`).
 
 ### Opção 1: Plugin Market (aba Discover)
 
@@ -229,15 +233,15 @@ Todas as rotas ficam em `/plugin/enhance-prompt`:
 
 | Método | Finalidade | Body / Query | Resposta |
 |---|---|---|---|
-| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados; `usage` = tokens reportados pelo provedor nesta chamada) |
+| `POST` | Aprimora o prompt (+ gera/merge o Task Plan) | `{ text, sessionId, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` (`rev` é `null` quando nenhum plano foi gravado; `context` = `{ workspace, messages }` realmente usados; `usage` = tokens reportados pelo provedor nesta chamada) |
 | `GET` | Estado do Task Plan (**estrito por sessão**) | `?session=<sessionId>&since=<stamp>` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel }` (`rows` = lista composta com sub-tasks de subagentes e `depth`), `{ unchanged: true }` quando `since` confere, ou `{ planId: null, tasks: [], todos: null, rows: [] }` quando não há plano |
 | `PATCH` | Reporta a preferência do toggle | `{ sessionId, taskPlan }` | `{ ok: true }` |
 | `DELETE` | Limpa o plano da sessão + para o agente (best-effort) | `?session=<sessionId>` | `{ cleared, descendants }` (também limpa e cancela subagentes) |
 | `OPTIONS` | Preflight (mesma origem, sem headers CORS) | — | `204` |
 
-Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido ou texto vazio, `409` sem sessão ativa, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
+Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido/texto vazio ou `sessionId` ausente/inválido, `404` `sessionId` desconhecido enquanto há outras sessões vivas, `409` se não existe nenhuma sessão viva, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
 
-Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` usa o agente mais recente quando o `sessionId` é desconhecido; o `GET` nunca faz esse fallback.
+Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` exige um `sessionId` vivo e explícito; nunca usa a sessão de outro agente (nem o mais recente).
 
 ---
 
@@ -410,13 +414,19 @@ git clone https://github.com/diegosouzacdv/dsh-enhance-prompt.git
 # Após editar index.js (Host): reinicie o app (cache ESM)
 # Após editar client.js (Client): F5
 
-# Testes do Host (contexto Cordis simulado, sem precisar do DSH)
-node --test test/host.test.mjs
+# Suíte completa: unitários de host/client + todas as suítes de sistema (sem DSH)
+npm test
+# As duas grandes suítes geradas isoladas (enhance + taskplan)
+npm run test:system
+# Cobertura das suítes unit/persistence/http (index.js e client.js em 100%); as duas grandes suítes geradas rodam no npm test, não aqui
+npm run coverage
 ```
+
+O CI (`.github/workflows/ci.yml`) roda `npm test` e `npm run coverage` em Node 24 para pushes, pull requests e execução manual.
 
 ## Publicação
 
-Veja [PUBLISHING.md](PUBLISHING.md). `npm run release` bumpa a versão patch automaticamente, publica, commita e pusha.
+Veja [PUBLISHING.md](PUBLISHING.md). Faça o bump com `npm version` (que commita e cria a tag), adicione a seção `## [x.y.z]` no CHANGELOG e rode `npm run release`. O `prepublishOnly` roda `npm run coverage` e `scripts/release-guard.cjs`, que recusa branch protegida, working tree suja ou versão sem heading no CHANGELOG; o release faz `git push --follow-tags`.
 
 ## Licença
 

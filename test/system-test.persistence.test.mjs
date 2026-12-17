@@ -268,51 +268,57 @@ test('TC-013..016 · BR-107.1: DELETE só persiste após o debounce; dispose flu
 })
 
 test('TC-017..020 · BR-108: lock O_EXCL, espera ~200 ms, stale assumido, EACCES segue sem lock', async () => {
-  // TC-017 happy: save comum não deixa lock para trás
-  const dir = tmpDir()
-  const h = harness({ profile: dir, agents: ['s1'] })
-  let t0 = performance.now()
-  h.todo('s1', [T('A')])
-  const dt0 = performance.now() - t0
-  assert.ok(dt0 < 120, `save sem disputa é rápido (${dt0.toFixed(0)} ms)`)
-  assert.ok(fs.existsSync(statePath(dir)))
-  assert.deepEqual(junkFiles(dir), [])
-
-  // TC-018 fail: lock fresco de outro processo → espera ~200 ms e grava SEM remover o alheio
-  const dir2 = tmpDir()
-  holdLock(dir2, 0)
-  const h2 = harness({ profile: dir2, agents: ['s1'] })
-  t0 = performance.now()
-  h2.todo('s1', [T('A')])
-  const dt = performance.now() - t0
-  assert.ok(dt >= 150, `esperou o ciclo de LOCK_TRIES (${dt.toFixed(0)} ms)`)
-  assert.ok(dt < 1000, 'não espera além do necessário')
-  assert.ok(fs.existsSync(lockPath(dir2)), 'lock alheio nunca é removido')
-  assert.ok(keysOf(readState(dir2), 'todoState').includes('s1'), 'save prossegue sem lock')
-
-  // TC-019 boundary: lock stale (> 5 s) é assumido e removido
-  const dir3 = tmpDir()
-  holdLock(dir3, 6000)
-  const h3 = harness({ profile: dir3, agents: ['s1'] })
-  t0 = performance.now()
-  h3.todo('s1', [T('A')])
-  const dt3 = performance.now() - t0
-  assert.ok(dt3 < 150, `lock stale assumido na hora (${dt3.toFixed(0)} ms)`)
-  assert.deepEqual(junkFiles(dir3), [], 'lock stale removido ao final')
-
-  // TC-020 invalid: criar lock falha (EACCES) → grava imediato sem lock
-  const dir4 = tmpDir()
-  const realOpen = fs.openSync
-  fs.openSync = (p, ...a) => { if (String(p).endsWith('.lock')) { const e = new Error('denied'); e.code = 'EACCES'; throw e } return realOpen(p, ...a) }
+  // The only real time spent here is the deliberate Atomics.wait(10 ms) cycle in the
+  // lock loop. The old performance.now() thresholds flaked whenever parallel test files
+  // delayed the event loop; count the actual wait calls instead: 0 = never blocked,
+  // 20 (LOCK_TRIES) = the full contention cycle.
+  const realWait = Atomics.wait
+  let waits = 0
+  Atomics.wait = (...args) => { waits++; return realWait(...args) }
   try {
-    const h4 = harness({ profile: dir4, agents: ['s1'] })
-    t0 = performance.now()
-    h4.todo('s1', [T('A')])
-    const dt4 = performance.now() - t0
-    assert.ok(dt4 < 120, `save destravado é imediato (${dt4.toFixed(0)} ms)`)
-    assert.ok(keysOf(readState(dir4), 'todoState').includes('s1'))
+    // TC-017 happy: save comum não deixa lock para trás
+    const dir = tmpDir()
+    const h = harness({ profile: dir, agents: ['s1'] })
+    waits = 0
+    h.todo('s1', [T('A')])
+    assert.equal(waits, 0, 'save sem disputa nunca entra no ciclo de espera')
+    assert.ok(fs.existsSync(statePath(dir)))
+    assert.deepEqual(junkFiles(dir), [])
+
+    // TC-018 fail: lock fresco de outro processo → percorre todo o ciclo e grava SEM remover o alheio
+    const dir2 = tmpDir()
+    holdLock(dir2, 0)
+    const h2 = harness({ profile: dir2, agents: ['s1'] })
+    waits = 0
+    h2.todo('s1', [T('A')])
+    assert.equal(waits, 20, 'o lock fresco percorre as 20 tentativas de LOCK_TRIES')
+    assert.ok(fs.existsSync(lockPath(dir2)), 'lock alheio nunca é removido')
+    assert.ok(keysOf(readState(dir2), 'todoState').includes('s1'), 'save prossegue sem lock')
+
+    // TC-019 boundary: lock stale (> 5 s) é assumido e removido
+    const dir3 = tmpDir()
+    holdLock(dir3, 6000)
+    const h3 = harness({ profile: dir3, agents: ['s1'] })
+    waits = 0
+    h3.todo('s1', [T('A')])
+    assert.equal(waits, 0, 'lock stale é assumido na hora (sem espera)')
+    assert.deepEqual(junkFiles(dir3), [], 'lock stale removido ao final')
+
+    // TC-020 invalid: criar lock falha (EACCES) → grava imediato sem lock
+    const dir4 = tmpDir()
+    const realOpen = fs.openSync
+    fs.openSync = (p, ...a) => { if (String(p).endsWith('.lock')) { const e = new Error('denied'); e.code = 'EACCES'; throw e } return realOpen(p, ...a) }
+    try {
+      const h4 = harness({ profile: dir4, agents: ['s1'] })
+      waits = 0
+      h4.todo('s1', [T('A')])
+      assert.equal(waits, 0, 'EACCES não espera: grava sem lock')
+      assert.ok(keysOf(readState(dir4), 'todoState').includes('s1'))
+    } finally {
+      fs.openSync = realOpen
+    }
   } finally {
-    fs.openSync = realOpen
+    Atomics.wait = realWait
   }
 })
 

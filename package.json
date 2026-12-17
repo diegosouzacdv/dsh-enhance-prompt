@@ -7,7 +7,7 @@
   "author": "Diego Souza <diegosouzacdv>",
   "repository": {
     "type": "git",
-    "url": "https://github.com/diegosouzacdv/dsh-enhance-prompt.git"
+    "url": "git+https://github.com/diegosouzacdv/dsh-enhance-prompt.git"
   },
   "homepage": "https://github.com/diegosouzacdv/dsh-enhance-prompt",
   "keywords": [
@@ -25,9 +25,11 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --import ./test/shims/register.mjs --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
+    "test": "node --import ./test/shims/register.mjs --test test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/release-guard.test.mjs test/system-test.client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs test/system-test.enhance.test.mjs test/system-test.taskplan.test.mjs",
+    "test:system": "node --import ./test/shims/register.mjs --test test/system-test.enhance.test.mjs test/system-test.taskplan.test.mjs",
     "coverage": "node --import ./test/shims/register.mjs --test --experimental-test-coverage test/host.test.mjs test/coverage.test.mjs test/client.test.mjs test/system-test.persistence.test.mjs test/system-test.http.test.mjs",
-    "release": "npm test && npm publish && git push"
+    "prepublishOnly": "npm run coverage && node scripts/release-guard.cjs",
+    "release": "npm test && npm publish && git push --follow-tags"
   },
   "exports": {
     ".": "./index.js",
@@ -47,6 +49,10 @@
     "CHANGELOG.md",
     "LICENSE"
   ],
+  "engines": {
+    "node": ">=20.3",
+    "dsh": "^0.3.0-rc.3"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0",
     "@deepseek-ai/dsh-tools": "*"

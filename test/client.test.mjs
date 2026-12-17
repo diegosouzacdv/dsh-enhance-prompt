@@ -199,6 +199,7 @@ function env(opts = {}) {
     return { root, get tree() { return root.tree }, rerender(p) { if (p) root.props = p; root.flush() }, unmount() { root.render = () => {}; for (const i of root.insts.values()) root.cleanup(i); root.insts.clear() } }
   }
   e.win = win
+  e.doc = doc
   e.emitWindow = (type) => (handlers[type] || []).slice().forEach((f) => f({ type }))
   e.docDispatch = (ev) => doc.dispatchEvent(ev)
   return e
@@ -731,13 +732,13 @@ test('button: successful enhancement from the DOM draft, usage tooltip, truncati
   enhanceBtn(app.tree).props.onClick(); await settle()
   assert.equal(props.inputActions.last, 'melhor')
   const body = JSON.parse(e.fetchCalls.at(-1).body); assert.deepEqual([body.text, body.sessionId, body.detailLevel, body.taskPlan], ['meu prompt', 's1', 'deep', true])
-  assert.match(textOf(app.tree), /cortada/); assert.match(enhanceBtn(app.tree).props.title, /last call: in 12k/)
+  assert.match(textOf(app.tree), /cut by maxOutputTokens/); assert.match(enhanceBtn(app.tree).props.title, /last call: in 12k/)
   // BR-147: the truncation warning persists — it does NOT ride the 5 s error timer
-  e.advance(5000); await settle(); assert.match(textOf(app.tree), /cortada/)
+  e.advance(5000); await settle(); assert.match(textOf(app.tree), /cut by maxOutputTokens/)
   // ... and the next enhance call clears it
   e.fetchHandler = () => jsonRes({ enhanced: 'outro' })
   enhanceBtn(app.tree).props.onClick(); await settle()
-  assert.equal(props.inputActions.last, 'outro'); assert.doesNotMatch(textOf(app.tree), /cortada/)
+  assert.equal(props.inputActions.last, 'outro'); assert.doesNotMatch(textOf(app.tree), /cut by maxOutputTokens/)
   // real errors keep the ephemeral 5 s auto-clear
   e.fetchHandler = () => jsonRes({ error: 'boom' }, 500)
   enhanceBtn(app.tree).props.onClick(); await settle(); assert.match(textOf(app.tree), /boom/)
@@ -844,7 +845,7 @@ test('bridge: edits made while waiting (replace confirmation), blocked phase, an
   }
   let r = await run((s) => { s.draft = 'edited meanwhile' }, true); assert.equal(r.props.inputActions.last, 'result')
   r = await run((s) => { s.draft = 'edited meanwhile' }, false); assert.equal(r.props.inputActions.last, undefined)
-  r = await run((s) => { s.phase = 'sending' }, true); assert.match(textOf(r.app.tree), /enviado ou bloqueado/); assert.equal(r.props.inputActions.last, undefined)
+  r = await run((s) => { s.phase = 'sending' }, true); assert.match(textOf(r.app.tree), /sent or blocked/); assert.equal(r.props.inputActions.last, undefined)
   r = await run(() => {}, true); assert.equal(r.props.inputActions.last, 'result')
   const e = env({ confirmThrows: true }); const st = { draft: 'a', occurrences: [], phase: 'plain' }; const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props)
   let resolve; e.fetchHandler = () => new Promise((rs) => { resolve = rs }); enhanceBtn(app.tree).props.onClick(); await settle(); st.draft = 'b'; app.rerender()
@@ -969,4 +970,214 @@ test('[S-04b] detail mode always starts on Deep and is never persisted (fresh mo
   const f = env(); f.fallbackEditor = editorEl('p')
   const fa = f.mount('enhance-prompt', btnProps())
   assert.match(byLabel(fa.tree, 'Toggle enhancement detail level').props.title, /Deep/)
+})
+
+test('button: a late finally from an aborted request never clears the new request abort handle', async () => {
+  const e = env(); e.fallbackEditor = editorEl('prompt'); const app = e.mount('enhance-prompt', btnProps())
+  const pending = []
+  e.fetchHandler = (u, o) => new Promise((resolve) => { pending.push({ resolve, signal: o && o.signal }) })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(pending.length, 1)
+  enhanceBtn(app.tree).props.onClick(); await settle() // cancel A
+  assert.equal(pending[0].signal.aborted, true)
+  enhanceBtn(app.tree).props.onClick(); await settle() // start B
+  assert.equal(pending.length, 2)
+  assert.equal(pending[1].signal.aborted, false)
+  // A settles only now: its finally must not erase B's controller
+  pending[0].resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"late"}') }); await settle()
+  enhanceBtn(app.tree).props.onClick(); await settle() // cancel B
+  assert.equal(pending[1].signal.aborted, true, 'the second request can still be cancelled')
+  assert.equal(enhanceBtn(app.tree).props['aria-label'], 'Enhance prompt')
+})
+
+test('button: Ctrl+Z only restores the composer draft when focus is in the composer (or not an editable field)', async () => {
+  const e = env(); const st = { draft: 'original', occurrences: [], phase: 'plain' }
+  const props = btnProps({ useInput: inputHook(st) }); const app = e.mount('enhance-prompt', props); await settle()
+  e.fetchHandler = () => jsonRes({ enhanced: 'enhanced' })
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'enhanced')
+  const key = (target) => e.docDispatch({ type: 'keydown', key: 'z', ctrlKey: true, metaKey: false, shiftKey: false, target, preventDefault() {} })
+  const other = { closest: (sel) => (sel === 'input, textarea, [contenteditable="true"], [role="textbox"]' ? other : null) }
+  key(other)
+  assert.equal(props.inputActions.last, 'enhanced', 'another editable field keeps its own undo')
+  key({ closest: () => null })
+  assert.equal(props.inputActions.last, 'original', 'focus on a non-editable control (e.g. the sparkle button) still restores the draft')
+  enhanceBtn(app.tree).props.onClick(); await settle()
+  assert.equal(props.inputActions.last, 'enhanced')
+  let prevented = false
+  const editor = { closest: (sel) => (sel === 'input, textarea, [contenteditable="true"], [role="textbox"]' ? editor : (sel === '[data-lexical-editor="true"], [class*="composer"]' ? {} : null)) }
+  e.docDispatch({ type: 'keydown', key: 'z', ctrlKey: true, metaKey: false, shiftKey: false, target: editor, preventDefault() { prevented = true } })
+  assert.equal(props.inputActions.last, 'original')
+  assert.equal(prevented, true, 'the handled undo consumes the browser event')
+  key(editor)
+  assert.equal(props.inputActions.last, 'original', 'one-shot: the second press is a no-op')
+})
+
+test('panel: clear waits for the DELETE response, keeps the panel on failure and shows a localized error', async () => {
+  const state = planState({ rows: [row({ content: 'Keep me' })], ui: { en: { 'panel.clearFailed': 'Could not clear the task list' }, pt: { 'panel.clearFailed': 'Não foi possível limpar a lista de tarefas' } } })
+  const e = env(); let del = { status: 500, body: { error: 'denied' } }
+  e.fetchHandler = (u, o) => {
+    if (o?.method === 'DELETE') return del
+    if (o?.method) return jsonRes({})
+    return jsonRes(state)
+  }
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  byLabel(app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.ok(app.tree, 'a failed clear keeps the panel')
+  assert.match(textOf(app.tree), /Could not clear the task list/)
+  assert.match(textOf(app.tree), /HTTP 500/)
+  assert.match(textOf(app.tree), /Keep me/)
+  assert.ok(e.consoleWarns.some((w) => /clear failed/.test(w)))
+  // a rejected fetch surfaces its reason; a plain-string rejection is handled too
+  del = Promise.reject('plain clear failure'); byLabel(app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.match(textOf(app.tree), /plain clear failure/)
+  // an unlocalized failure uses the embedded English fallback
+  const plain = await panelWith(planState({ rows: [row()] }))
+  plain.e.fetchHandler = (u, o) => (o?.method === 'DELETE' ? { status: 500, body: 'x' } : jsonRes(planState({ rows: [row()] })))
+  byLabel(plain.app.tree, 'clear').props.onClick(evt()); await settle()
+  assert.match(textOf(plain.app.tree), /Could not clear the task list/)
+  // success hides only after the response resolves; a second click while pending is a no-op
+  let resolveDel
+  const d = env()
+  d.fetchHandler = (u, o) => {
+    if (o?.method === 'DELETE') return new Promise((resolve) => { resolveDel = resolve })
+    if (o?.method) return jsonRes({})
+    return jsonRes(planState({ rows: [row({ content: 'Pending clear' })] }))
+  }
+  const da = d.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  byLabel(da.tree, 'clear').props.onClick(evt()); await settle()
+  assert.ok(da.tree, 'the panel is still visible while the DELETE is pending')
+  const deletes = () => d.fetchCalls.filter((c) => c.method === 'DELETE').length
+  assert.equal(deletes(), 1)
+  byLabel(da.tree, 'clear').props.onClick(evt()); await settle()
+  assert.equal(deletes(), 1, 'a second click while pending is a no-op')
+  resolveDel({ ok: true, status: 200, text: () => Promise.resolve('{}') }); await settle()
+  assert.equal(da.tree, null, 'the panel hides after a successful DELETE')
+})
+
+test('panel: switching the session drops the previous snapshot before the next poll', async () => {
+  const e = env()
+  e.fetchHandler = (u) => (u.includes('session=s2')
+    ? jsonRes(planState({ planId: null, rows: [], todos: null, tasks: [] }))
+    : jsonRes(planState({ rows: [row({ content: 'from s1' })] })))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.match(textOf(app.tree), /from s1/)
+  app.rerender({ sessionId: 's2' })
+  assert.equal(app.tree, null, 'the previous session rows are not rendered for the new session')
+  await settle()
+  assert.equal(app.tree, null)
+  assert.ok(e.fetchCalls.some((c) => c.url.includes('session=s2')))
+})
+
+test('locales: en.json and pt.json expose the same ui keys, including the clear failure message', () => {
+  const en = JSON.parse(fs.readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8'))
+  const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.deepEqual(Object.keys(en.ui).sort(), Object.keys(pt.ui).sort())
+  assert.equal(typeof en.ui['panel.clearFailed'], 'string')
+  assert.equal(typeof pt.ui['panel.clearFailed'], 'string')
+  for (const key of Object.keys(en.ui)) {
+    assert.equal(typeof pt.ui[key], 'string', 'pt string: ' + key)
+    assert.ok(source.includes("'" + key + "'") || (key.startsWith('layout.') && source.includes("'layout.' + layout")), 'ui key is unused: ' + key)
+  }
+})
+
+test('B4: served Portuguese dictionaries localize the composer card and the Task Plan panel', async () => {
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8')).ui
+  // Button: full pt dictionary replaces tooltips/aria labels, the chips confirm and the action.
+  const b = env({ lang: 'pt-BR' }); b.fallbackEditor = editorEl('meu prompt')
+  b.fetchHandler = (u, o) => (o && o.method ? jsonRes({ enhanced: 'novo' }) : jsonRes({ ui: { pt } }))
+  const st = { draft: 'meu prompt', occurrences: [1, 2], phase: 'plain' }
+  const bp = btnProps({ useInput: inputHook(st) })
+  const ba = b.mount('enhance-prompt', bp); await settle()
+  const ptButton = findAll(ba.tree, (n) => n.tag === 'button' && n.props['aria-label'] === 'Aprimorar prompt')[0]
+  assert.ok(ptButton, 'the button label is localized')
+  assert.match(ptButton.props.title, /^Aprimorar prompt \(Deep: contexto completo\) — usa uma chamada extra do modelo$/)
+  assert.ok(findAll(ba.tree, (n) => n.props['aria-label'] === 'Alternar nível de detalhe do aprimoramento').length === 1)
+  ptButton.props.onClick(); await settle()
+  assert.match(b.confirms[0], /2 referência\(s\)/)
+  assert.equal(bp.inputActions.last, 'novo')
+  // Panel: pt title/labels/confirm come from the dictionary served on the poll.
+  const p = env({ lang: 'pt-BR' })
+  p.fetchHandler = (u, o) => (o && o.method ? jsonRes({}) : jsonRes(planState({ ui: { en: pt, pt }, rows: [row({ content: 'Fazer algo' })] })))
+  const pa = p.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.match(textOf(pa.tree), /Plano de Tarefas/)
+  assert.equal(byLabel(pa.tree, 'toggle').props.title, 'Recolher lista de tarefas')
+  byLabel(pa.tree, 'clear').props.onClick(evt()); await settle()
+  assert.match(p.confirms[0], /Apagar TODAS as tasks/)
+})
+
+test('panel: polling is gated by Task Plan ON, panel:off and document visibility', async () => {
+  const e = env()
+  e.fetchHandler = (u, o) => (o && o.method ? jsonRes({}) : jsonRes(planState()))
+  e.doc.hidden = true
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, 0, 'a hidden document does not poll')
+  e.doc.hidden = false
+  e.doc.dispatchEvent({ type: 'visibilitychange' })
+  await settle()
+  assert.ok(e.fetchCalls.filter((c) => !c.method).length > 0, 'becoming visible starts polling')
+  const before = e.fetchCalls.filter((c) => !c.method).length
+  e.doc.hidden = true
+  e.doc.dispatchEvent({ type: 'visibilitychange' })
+  e.advance(3000); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, before, 'hidden again pauses the interval')
+  e.doc.hidden = false
+  e.doc.dispatchEvent({ type: 'visibilitychange' }); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, before + 1, 'visible resumes with an immediate poll')
+  e.ls.set('dsh-enhance-prompt-taskplan', '0'); e.emitWindow('dsh-enhance-prompt-taskplan-change'); await settle()
+  const n = e.fetchCalls.filter((c) => !c.method).length
+  e.advance(5000); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, n, 'Task Plan OFF stops polling')
+  e.ls.set('dsh-enhance-prompt-taskplan', '1'); e.emitWindow('dsh-enhance-prompt-taskplan-change'); await settle()
+  assert.ok(e.fetchCalls.filter((c) => !c.method).length > n, 'Task Plan ON resumes polling')
+  app.unmount()
+})
+
+test('panel: a host panel:off stops polling after the option is observed', async () => {
+  const e = env()
+  e.fetchHandler = (u, o) => (o && o.method ? jsonRes({}) : jsonRes(planState({ panel: 'off' })))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.ok(e.fetchCalls.some((c) => !c.method), 'the first GET discovers the option')
+  const n = e.fetchCalls.filter((c) => !c.method).length
+  e.advance(5000); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, n, 'no polling after panel:off is learned')
+  app.unmount()
+})
+
+test('panel: every actionable label exposes a hover title and the stats legend is localized (aria-labels unchanged)', async () => {
+  const rows = [row({ id: 'T1', content: 'Build', status: 'completed', weight: 1, estimate: 5 }), row({ id: 'T2', content: 'Test', status: 'pending', weight: 1, estimate: 10 })]
+  const { app } = await panelWith(planState({ rows }))
+  const labelled = findAll(app.tree, (n) => typeof n.props['aria-label'] === 'string')
+  const labels = labelled.map((n) => n.props['aria-label']).sort()
+  assert.deepEqual(labels, ['clear', 'close', 'export-json', 'export-md', 'layout', 'toggle'], 'internal aria-label ids stay unchanged')
+  for (const n of labelled) {
+    assert.equal(typeof n.props.title, 'string', 'title for ' + n.props['aria-label'])
+    assert.ok(n.props.title.trim().length > 0, 'non-empty title for ' + n.props['aria-label'])
+  }
+  assert.match(byLabel(app.tree, 'clear').props.title, /Clear all tasks/)
+  assert.match(byLabel(app.tree, 'export-md').props.title, /Markdown/)
+  assert.match(byLabel(app.tree, 'toggle').props.title, /Collapse task list/)
+  // Stats label (screenshot: "2/8+1 · 21% · ~380m") and the progress bar carry the legend tooltip.
+  const stats = findAll(app.tree, (n) => n.tag === 'span' && /^\d+\/\d+.*·/.test(textOf(n)))
+  assert.equal(stats.length, 1)
+  assert.match(stats[0].props.title, /Legend: completed\/planned \(\+ in progress\) · weighted progress · time estimate \(minutes\)/)
+  const bar = findAll(app.tree, (n) => n.tag === 'div' && typeof n.props.title === 'string' && /Legend:/.test(n.props.title))
+  assert.ok(bar.length >= 1, 'the progress bar has the same legend title')
+  const header = findAll(app.tree, (n) => n.props.style && n.props.style.cursor === 'pointer' && n.props.onClick)[0]
+  assert.match(header.props.title, /Collapse task list/)
+  assert.equal(findAll(app.tree, (n) => n.props.title === 'LIVE' || /actual todo_write calls/.test(String(n.props.title))).length, 1, 'LIVE badge has a title')
+  // Collapsed: toggle and header titles flip, aria-label stays 'toggle'
+  byLabel(app.tree, 'toggle').props.onClick(evt()); await settle()
+  assert.equal(byLabel(app.tree, 'toggle').props['aria-label'], 'toggle')
+  assert.match(byLabel(app.tree, 'toggle').props.title, /Expand task list/)
+})
+
+test('panel: hover titles follow the served Portuguese dictionary', async () => {
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8')).ui
+  const { app } = await panelWith(planState({ ui: { en: pt, pt } }))
+  assert.equal(byLabel(app.tree, 'clear').props.title, 'Apagar todas as tasks e parar o agente (pede confirmação)')
+  assert.equal(byLabel(app.tree, 'export-md').props.title, 'Exportar log de tarefas como Markdown')
+  const stats = findAll(app.tree, (n) => n.tag === 'span' && /^\d+\/\d+.*·/.test(textOf(n)))
+  assert.match(stats[0].props.title, /^Legenda: concluídas\/planejadas/)
 })

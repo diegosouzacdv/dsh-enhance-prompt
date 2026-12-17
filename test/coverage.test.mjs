@@ -751,9 +751,9 @@ test('route: GET shapes (no session, unchanged stamp, tree-only) and POST sessio
   const g1 = (await h.get('a')).json
   const g2 = (await h.get('a', '&since=' + encodeURIComponent(g1.stamp))).json
   assert.equal(g2.unchanged, true)
-  // unknown session id falls back to the most recent agent; no agents at all -> 409
-  assert.equal((await h.post(LONG, 'unknown')).status, 200)
-  assert.equal((await h.post(LONG, undefined)).status, 200)
+  // [A2] an explicit live session id is required: unknown -> 404, missing -> 400
+  assert.equal((await h.post(LONG, 'unknown')).status, 404)
+  assert.equal((await h.post(LONG, undefined)).status, 400)
   assert.equal((await harness({}).post(LONG, 'x')).status, 409)
   // abort wiring: res.on('close') aborts only unfinished responses; res.off optional
   let close
@@ -828,15 +828,19 @@ test('reconcile signature tolerates log entries without status or content', asyn
   assert.equal((await h.get('s')).status, 200)
 })
 
-test('tree-only unchanged response and POST without a resolvable session id', async () => {
+test('tree-only unchanged response and POST addressed to an agent without a session object', async () => {
   const h = harness({ agents: [] })
   h.emit('subagent/start', { id: 'c', parentSessionId: 'p' }); h.todo('c', [T('child only')])
   const g1 = (await h.get('p')).json
   const g2 = (await h.get('p', '&since=' + encodeURIComponent(g1.stamp))).json
   assert.equal(g2.unchanged, true); assert.equal(g2.planId, 'tree')
   h.addAgent('zz', { session: undefined })
-  const r = await h.post(LONG, undefined)
-  assert.equal(r.status, 200); assert.equal(r.json.usageTotals, null)
+  const r = await h.post(LONG, 'zz')
+  assert.equal(r.status, 200); assert.equal(r.json.usageTotals.calls, 1, 'the explicitly addressed agent is billed to its own id')
+  // Defensive `usageTotals || null`: the response's sid is sessionId while enhanceText counted agent.id.
+  h.addAgent('wanted', { id: 'other', session: undefined })
+  const r2 = await h.post(LONG, 'wanted')
+  assert.equal(r2.status, 200); assert.equal(r2.json.usageTotals, null)
 })
 
 test('subagent/start: a payload whose properties throw while linking is contained', async () => {
@@ -940,6 +944,78 @@ test('forgotten ids are capped (oldest are released first)', async () => {
   const h = harness({ profile: tmpDir() })
   for (let i = 0; i < 5003; i++) await h.http('DELETE', `/plugin/enhance-prompt?session=f${i}`)
   assert.equal((await h.http('DELETE', '/plugin/enhance-prompt?session=f1')).status, 200)
+})
+
+test('shared profile sync: a GET adopts newer sections from the file and contains malformed content', async () => {
+  const dir = tmpDir()
+  const h = harness({ profile: dir })
+  h.addAgent('a'); h.addAgent('b'); h.addAgent('marked')
+  h.todo('marked', [T('Local old', 'pending')])
+  const warns = []; const warn = console.warn
+  console.warn = (...x) => warns.push(x.join(' '))
+  try {
+    writeState(dir, 'not json')
+    assert.equal((await h.get('marked')).status, 200, 'a corrupt file still gives a valid GET')
+    assert.ok(warns.some((w) => w.includes('state sync failed')), 'the sync failure is logged')
+    const realParse = JSON.parse
+    JSON.parse = (text) => { if (typeof text === 'string' && text.includes('__syncBoom')) throw 'plain sync failure'; return realParse(text) }
+    try {
+      writeState(dir, '{"version":1,"__syncBoom":true}')
+      assert.equal((await h.get('marked')).status, 200)
+      assert.ok(warns.some((w) => w.includes('plain sync failure')), 'a non-Error throw reaches the warning')
+    } finally {
+      JSON.parse = realParse
+    }
+    writeState(dir, 'null'); await h.get('marked')
+    writeState(dir, { version: 2 }); await h.get('marked')
+    writeState(dir, { version: 1 }); await h.get('marked') // every section missing
+    writeState(dir, { version: 1, clearedLogs: [null] }); await h.get('marked') // cannot destructure that row
+    writeState(dir, {
+      version: 1,
+      clearedLogs: [['bad1', null], ['bad2', 'str'], ['old', { at: 0 }]],
+      todoState: [['bad1', null], ['bad2', 'str'], ['old', { updatedAt: 0 }]],
+      subagentLinks: [['l1', null], ['l2', 'x'], ['l3', { parentSid: '' }], ['l4', { parentSid: 'a', createdAt: 0 }]],
+      usageStats: [['u1', null], ['u2', 5], ['u3', { updatedAt: 0 }]],
+    })
+    await h.get('marked')
+
+    const now = fresh()
+    writeState(dir, {
+      version: 1,
+      clearedLogs: [['marked', { at: now + 1000, watermark: 0 }]],
+      todoState: [
+        ['marked', { updatedAt: now - 100, todos: [T('covered local')], source: 'live' }],
+        ['b', { updatedAt: now, todos: [T('From disk', 'in_progress')], tasks: [], source: 'live' }],
+        ['kid', { updatedAt: now, todos: [T('Kid work', 'pending')], tasks: [], source: 'live' }],
+      ],
+      taskPlanPrefs: [['pnew', true], ['pbad', 'x']],
+      subagentLinks: [['kid', { parentSid: 'a', createdAt: now, name: 'Kid' }]],
+      usageStats: [['u1', { calls: 3, updatedAt: now }]],
+    })
+    assert.equal((await h.get('marked')).json.planId, null, 'the disk clear mark drops the older local rows')
+    assert.deepEqual((await h.get('b')).json.rows.map((r) => r.content), ['From disk'])
+    assert.equal((await h.get('u1')).json.usage.calls, 3)
+    assert.deepEqual((await h.get('a')).json.rows.map((r) => [r.content, r.depth, r.agent]), [['Kid work', 1, 'Kid']])
+
+    // Older disk sections must not downgrade the newer memory (and the pref already in
+    // memory keeps its value instead of the disk one).
+    writeState(dir, {
+      version: 1,
+      todoState: [['b', { updatedAt: now - 500, todos: [T('Older disk')], tasks: [], source: 'live' }]],
+      subagentLinks: [['kid', { parentSid: 'a', createdAt: now - 500, name: 'Old Kid' }]],
+      usageStats: [['u1', { calls: 1, updatedAt: now - 500 }]],
+      taskPlanPrefs: [['pnew', false]],
+    })
+    assert.deepEqual((await h.get('b')).json.rows.map((r) => r.content), ['From disk'])
+    assert.equal((await h.get('u1')).json.usage.calls, 3)
+    assert.deepEqual((await h.get('a')).json.rows.map((r) => r.agent), ['Kid'])
+    h.dispose()
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, STATE), 'utf8'))
+    assert.deepEqual(saved.taskPlanPrefs.find(([k]) => k === 'pnew'), ['pnew', true])
+    assert.equal(saved.taskPlanPrefs.some(([k]) => k === 'pbad'), false)
+  } finally {
+    console.warn = warn
+  }
 })
 
 // ------------------------------------------------------------------ cross-process lock around the save
@@ -1143,6 +1219,13 @@ test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', asy
   assert.equal(await loadDshTools(async () => { throw new Error('not installed') }), null)
   assert.equal(await loadDshTools(async () => ({})), null)
   assert.equal(await loadDshTools(async (s) => (s.endsWith('/pipeline') ? {} : { defineTool: () => {} })), null)
+  // C8: malformed exports must record a real reason (not the string "null") in the shim diagnostics
+  const dh = harness()
+  const diag = JSON.parse(fs.readFileSync(path.join(dh.profileDir, 'enhance-prompt-shim-diag.json'), 'utf8'))
+  assert.match(diag.peerError, /unexpected exports from the .* dsh-tools/)
+  assert.equal(diag.peerSource, 'none')
+  dh.dispose()
+  assert.equal(await loadDshTools(async () => { throw 'plain peer failure' }), null, 'non-Error peer failure is stringified')
   const ok = await loadDshTools(async () => ({ defineTool: () => {}, ToolArgsError: class {}, ToolContextUnavailableError: class {}, AgentToolRegistry: class {} }))
   assert.equal(typeof ok.defineTool, 'function')
   assert.equal(typeof ok.AgentToolRegistry, 'function')
@@ -1151,9 +1234,13 @@ test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', asy
 test('[v1.8.1] bundleToolSpecifiers points into the running desktop app bundle', async () => {
   const { bundleToolSpecifiers } = await import('../index.js')
   const { fileURLToPath } = await import('node:url')
-  const spec = bundleToolSpecifiers('C:\\Apps\\DSH\\DeepSeek Harness.exe')
-  assert.equal(fileURLToPath(spec.index), 'C:\\Apps\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-tools\\lib\\index.js')
-  assert.equal(fileURLToPath(spec.pipeline), 'C:\\Apps\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-tools\\lib\\pipeline.js')
+  // The path module follows the host OS (path.win32 on Windows, POSIX elsewhere), so
+  // derive both the input and the expectation from the current platform's separator.
+  const exe = process.platform === 'win32' ? 'C:\\Apps\\DSH\\DeepSeek Harness.exe' : '/opt/DSH/DeepSeek Harness.exe'
+  const spec = bundleToolSpecifiers(exe)
+  const lib = path.join(path.dirname(exe), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib')
+  assert.equal(fileURLToPath(spec.index), path.join(lib, 'index.js'))
+  assert.equal(fileURLToPath(spec.pipeline), path.join(lib, 'pipeline.js'))
 })
 
 test('[v1.8.1] loadDshTools tries the app bundle first and records the bundle source', async () => {
