@@ -65,7 +65,7 @@ Two halves, per the DSH bundle model:
   `session/event`, `agent/error`, `subagent/start`; feeds plan instructions through `ctx.systemPrompt`.
 - **Enhance**: sanitize → build Deep context (workspace + recent messages) → `llm.prepareCall` (lowest reasoning
   effort, capped `maxTokens`) or `llm.stream` → `parseTaskList` extracts the `<task_list>` JSON block.
-- **Task Plan**: per-session state (`todoState`) merges plans and committed `todo/write` snapshots, never replaces;
+- **Task Plan**: per-session state (`todoState`) merges plans and committed `todo/write` snapshots, never replaces — except a manual enhance whose result was never sent, which supersedes the previous one (`lastManual`);
   persisted to the profile JSON with atomic writes, a file lock and merge-with-disk.
 - **Client** (`client.js`, browser): slots `conversation.input.right` and `conversation.composer.dock`, polls the
   GET route with `since=<stamp>`, theme colors only from `--dsw-alias-*` tokens.

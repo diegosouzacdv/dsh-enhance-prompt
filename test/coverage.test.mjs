@@ -1232,3 +1232,21 @@ test('[v1.8.1] shimOnly disposal survives a ctx.inject disposer that throws', ()
   const dispose = apply(ctx, { shimOnly: true })
   assert.doesNotThrow(dispose, 'a throwing cancel wait must not break the plugin dispose')
 })
+
+test('[v1.8.2] a session log that cannot be read keeps the merge and logs the cause', () => {
+  const PLAN_B = 'x\n<task_list>{"tasks":[{"id":"T1","content":"Recover the four pending items"},{"id":"T2","content":"Present the per-item plan"}]}</task_list>'
+  const seq = (...texts) => { let n = 0; return () => textStream(texts[Math.min(n++, texts.length - 1)])() }
+  const h = harness({ agents: ['s1'], stream: seq(PLAN, PLAN_B) })
+  h.ctx.agents.get('s1').session.snapshotEvents = () => { throw new Error('half-restored session') }
+  return spyWarn(async () => {
+    const r1 = await h.post('do items 1 to 4', 's1')
+    const r2 = await h.post('do items 1 to 4', 's1')
+    assert.equal(r2.status, 200, r2.text)
+  }).then((warns) => {
+    assert.ok(warns.some((w) => /direct prompt count read failed: half-restored session/.test(w)))
+    assert.ok(warns.every((w) => !/session log read failed/.test(w)), 'the count is the only log read on this path')
+    return h.get('s1')
+  }).then((g) => {
+    assert.deepEqual(g.json.tasks.map((t) => t.content), ['Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
+  })
+})

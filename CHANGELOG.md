@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] - 2026-12-17
+
+### Fixed
+- **A ✨ repeated before sending no longer stacks a second plan** — clicking ✨ twice (or enhancing the same draft again) stored a second plan beside the first: the merge dedupes by exact content, so the model's re-phrased tasks never collided and the first plan's tasks stayed pending forever, although the model had only been told about the second list. A manual enhance now **supersedes** the tasks added by the manual enhance before it in the same session as long as no prompt was sent in between (counted from the durable session log; injected messages do not count). The plan keeps its id (same plan, re-rolled), the model's own todos and earlier plans stay, and once the enhanced prompt is sent the documented merge applies as before. Without `session.snapshotEvents()` or with an unreadable log the behavior is the plain merge, with the cause logged
+
+### Docs
+- README (en/pt) and DETAIL: the new merge-semantics row; TECHNICAL: the supersede rule, the `lastManual` state field and a new pitfall
+
+### Tests
+- 6 new tests — 5 host scenarios (second ✨ without sending replaces the plan, a sent prompt keeps the merge, injected messages do not count as sending, only the unsent plan is dropped, the decision survives a host restart and degrades to merge without a log) and 1 coverage test (unreadable log keeps the merge and warns). `npm test` now runs 1085 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+
 ## [1.8.1] - 2026-12-16
 
 ### Fixed

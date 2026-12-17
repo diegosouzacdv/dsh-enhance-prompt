@@ -1030,13 +1030,26 @@ export function apply(ctx, config) {
     } catch { /* ignore */ }
   }
 
-  /** Merge a generated plan into the session's state (never replaces). */
+  /**
+   * Merge a generated plan into the session's state. Only the model's todo_write
+   * or the Clear button remove tasks, with one exception (v1.8.2): a manual
+   * enhance supersedes the tasks of the manual enhance right before it when no
+   * prompt was sent in between — that plan was never put in play (a double ✨
+   * or a second try on the same draft must not stack two plans).
+   */
   function storePlan(sid, newTasks, mode, opts) {
     const prev = todoState.get(sid)
-    const prevKeys = new Set((prev?.tasks || []).map((t) => normContent(t.content)))
-    const mergedTasks = mergeTaskLists(prev?.tasks, newTasks)
+    const manual = opts?.instructed === true
+    const userSeq = manual ? countDirectUserMessages(agents.get(sid)?.session) : null
+    const last = prev?.lastManual
+    const superseded = manual && userSeq !== null && last && last.userSeq === userSeq ? new Set(last.ids) : null
+    const keptTasks = superseded ? prev.tasks.filter((t) => !superseded.has(t.id)) : prev?.tasks
+    const prevKeys = new Set((keptTasks || []).map((t) => normContent(t.content)))
+    const mergedTasks = mergeTaskLists(keptTasks, newTasks)
     const liveList = Array.isArray(prev?.todos) && prev.todos.length > 0 ? prev.todos : null
-    const mergedTodos = liveList ? mergeLiveTodos(liveList, newTasks, mergedTasks) : null
+    // Live rows appended for the superseded plan leave with it; the model's own rows stay.
+    const keptTodos = superseded && liveList ? liveList.filter((t) => !(/^P/.test(t.id) && superseded.has(t.planTaskId))) : liveList
+    const mergedTodos = liveList ? mergeLiveTodos(keptTodos, newTasks, mergedTasks) : null
     const rev = Date.now()
     // Tasks the model has not been told about yet. A manual enhance embeds the
     // instructions in the prompt itself; an auto plan delivers them through the
@@ -1052,6 +1065,7 @@ export function apply(ctx, config) {
       todos: mergedTodos,
       source: mergedTodos ? 'live' : 'plan',
       dueTasks,
+      lastManual: manual ? { ids: added.map((t) => t.id), userSeq } : last,
       updatedAt: rev,
     })
     pruneTodoState()
@@ -1079,6 +1093,23 @@ export function apply(ctx, config) {
       // A cold or half-restored session (right after a host restart) may throw here. The
       // panel keeps the in-memory list; the cause is logged, never swallowed.
       console.warn('[enhance-prompt] session log read failed:', err?.message || String(err))
+      return null
+    }
+  }
+
+  /**
+   * Number of prompts the user actually sent in this session, read from the
+   * durable log (injected messages carry another source.kind and do not count).
+   * `null` when the log cannot be read: callers then keep the merge.
+   */
+  function countDirectUserMessages(session) {
+    try {
+      if (typeof session?.snapshotEvents !== 'function') return null
+      let count = 0
+      for (const e of session.snapshotEvents()) if (isDirectUserMessage(e?.data)) count++
+      return count
+    } catch (err) {
+      console.warn('[enhance-prompt] direct prompt count read failed:', err?.message || String(err))
       return null
     }
   }

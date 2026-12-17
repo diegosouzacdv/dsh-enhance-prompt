@@ -40,7 +40,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **♾️ Up to 10,000 tasks** per plan, per live list and per composed tree (the panel renders a 400-row window around the active task and exports everything)
 - **🔗 Sticky plan↔task matching** — each todo is linked to its planned task once (exact, then fuzzy, one-to-one) and the link is kept, so the model can reword or reorder without losing weight and dependencies
 - **📖 Log-backed** — on the first panel request of a session the live list is reconciled with the last `todo/write` in the session log
-- **➕ Merge, never replace** — enhancing again **adds** new tasks to the existing plan (dedup by content); only the model's own `todo_write` updates or the explicit **Clear** button can remove tasks
+- **➕ Merge, never replace** — enhancing again **adds** new tasks to the existing plan (dedup by content); only the model's own `todo_write` updates or the explicit **Clear** button can remove tasks. The one exception: a ✨ repeated **before you send** (double click, second try) re-rolls the previous enhancement's tasks instead of stacking a second plan
 - **🔒 Per-session isolation** — each session sees only its own plan (exact `sessionId` via the slot's `inject` hook)
 - **💾 Durable persistence** — plans, live statuses, and preferences are saved to `<profile>/enhance-prompt-state.json` (atomic writes, 7-day retention) and **survive app restarts**
 - **🎨 Theme-aware** — every color uses DSH theme tokens (`--dsw-alias-*`); the plugin follows the applied light/dark theme with zero hardcoded colors
@@ -87,6 +87,7 @@ model calls todo_write ──> tool/call event (instant mirror)
 | Action | Effect |
 |---|---|
 | Enhance / send prompt while a plan exists | New tasks are **appended** (dedup by content); existing tasks keep their status |
+| ✨ again before the enhanced prompt is sent (double click, second try) | **Replaces** the tasks the previous ✨ added — that prompt was never sent, so its plan was never in play (same plan, re-rolled; the model's own todos and earlier plans stay). Unreadable session log → the normal merge |
 | Model updates via `todo_write` | The model's list is authoritative; it may complete, reorder, or prune tasks |
 | Error during execution | `Debug: ...` task auto-injected (max 3, deduplicated; only when a live list exists). The model's next `todo_write` replaces the list and may drop it |
 | Auto plan (any direct message, toggle ON) | Same merge as a manual enhance, in the background; 5 s cooldown per session. A generation that produces no tasks is free: no usage is recorded and the cooldown/hourly cap are not consumed |
