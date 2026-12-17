@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Docs
 - README (en/pt) and DETAIL: the new merge-semantics row; TECHNICAL: the supersede rule, the `lastManual` state field and a new pitfall
+- README (en/pt), TECHNICAL and the package `cordis.patch.yml`: why the `shimOnly` preset row stays a manual profile step — a patch entry with an `id` replaces the row's whole `config`, so a bundle cannot append to a shipped preset without freezing its plugin list
 
 ### Tests
 - 6 new tests — 5 host scenarios (second ✨ without sending replaces the plan, a sent prompt keeps the merge, injected messages do not count as sending, only the unsent plan is dropped, the decision survives a host restart and degrades to merge without a log) and 1 coverage test (unreadable log keeps the merge and warns). `npm test` now runs 1085 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`

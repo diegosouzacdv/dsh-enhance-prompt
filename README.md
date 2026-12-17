@@ -192,6 +192,8 @@ The ✨ card, the panel and `/enhance` install themselves. What is **opt-in** is
           shimOnly: true
 ```
 
+**Why this row is a manual step in _your_ profile and not something the bundle ships:** a bundle cannot append a row to a shipped preset. A patch entry with an `id` and no `insert` replaces that row's whole `config` — the DSH upgrade guide itself says "copy that declaration's complete `config` from the installed `@deepseek-ai/dsh-web-app` bundle's `presets/<name>.patch.yml`" — so the only way to add a plugin to `minimal` is to restate its complete plugin list. If the bundle did that, every user's `minimal` would be frozen at the list we copied: a later DSH upgrade renaming or adding a preset package would be silently undone, and your own `cordis.patch.yml` (applied after every bundle layer) would override it anyway. One row in your profile keeps the preset yours.
+
 Restart the app. If tracking still doesn't start, read the diagnostics snapshots in the profile folder — `enhance-prompt-shim-diag-preset.json` (preset instance) and `enhance-prompt-shim-diag.json` (root instance). `peer: true` + `registered: true` is the healthy state; `peerSource` shows how the DSH tool package resolved (`bundle` from the app installation, `bare` via the peer, `none` = tracking off).
 
 ---

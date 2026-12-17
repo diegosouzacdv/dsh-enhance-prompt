@@ -1,3 +1,8 @@
+# Root row only (✨ card, panel, /enhance). It cannot add itself to a shipped
+# preset: a patch entry with an `id` replaces that row's whole `config`, so the
+# bundle would have to restate the preset's plugin list and freeze it for every
+# user. The optional shim row is added by hand to the profile patch (README,
+# "Task Plan tracking in presets without tools").
 - insert:
     - id: enhance-prompt
       name: '@diegosouzacdv/dsh-enhance-prompt'

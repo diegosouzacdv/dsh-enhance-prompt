@@ -192,6 +192,8 @@ O botão ✨, o painel e o `/enhance` se instalam sozinhos. O que é **opcional*
           shimOnly: true
 ```
 
+**Por que esta linha é um passo manual no _seu_ perfil e não algo que o bundle traz:** um bundle não consegue anexar uma linha a um preset que já vem no app. Uma entrada de patch com `id` e sem `insert` substitui o `config` inteiro daquela linha — o próprio guia de upgrade do DSH manda "copiar o `config` completo da declaração no `presets/<name>.patch.yml` do bundle `@deepseek-ai/dsh-web-app` instalado" — então a única forma de acrescentar um plugin ao `minimal` é redeclarar a lista de plugins completa. Se o bundle fizesse isso, o `minimal` de todo usuário ficaria congelado na lista que copiamos: um upgrade posterior do DSH que renomeasse ou adicionasse um pacote do preset seria silenciosamente desfeito, e o seu próprio `cordis.patch.yml` (aplicado depois de todas as camadas de bundle) o sobrescreveria de qualquer jeito. Uma linha no seu perfil mantém o preset sob o seu controle.
+
 Reinicie o app. Se o rastreio não começar, leia os snapshots de diagnóstico na pasta do perfil — `enhance-prompt-shim-diag-preset.json` (instância do preset) e `enhance-prompt-shim-diag.json` (instância raiz). `peer: true` + `registered: true` é o estado saudável; `peerSource` mostra como o pacote de tools do DSH resolveu (`bundle` pela instalação do app, `bare` pelo peer, `none` = rastreio desligado).
 
 ---
