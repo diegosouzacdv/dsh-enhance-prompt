@@ -1490,7 +1490,11 @@ test('[B3-multiprocess] a real second OS process writes the same profile and its
   assert.notEqual(out.childPid, process.pid, 'the write came from a different OS process')
   assert.equal(out.session, 's2')
   assert.deepEqual(out.rows, ['Child task'], 'the child process saved its own session')
-  // The child's write is on disk; the parent still holds only its own in-memory map.
+  // The child's write is on disk; the still-running parent has not restarted and
+  // still holds only its own in-memory map until its next GET reads the file.
+  const live = await writer.get('s2')
+  assert.deepEqual(live.json.rows.map((r) => r.content), ['Child task'],
+    'the parent sees the child OS process write on its next GET, in memory, with no restart')
   let saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
   assert.ok(saved.todoState.some(([sid]) => sid === 's2'), 'child state is on disk before the parent saves again')
   todoWrite(writer, 's1', [T('Parent task', 'completed')]) // parent saves: must merge the child's entry, not drop it
@@ -1547,6 +1551,68 @@ test('[B3-guard] a pre-digest clear mark fails closed with the documented warnin
   } finally {
     console.warn = realWarn
   }
+})
+
+test('[B3-live-sync] a GET adopts a newer write from another instance on the same profile without a restart', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-live-sync-'))
+  const a = harness({ profile: dir })
+  a.addAgent('s1')
+  todoWrite(a, 's1', [T('From A', 'in_progress')])       // immediate flush
+  const b = harness({ profile: dir })
+  b.addAgent('s1')                                        // loads the file at apply time
+  todoWrite(b, 's1', [T('From B', 'completed')])          // newer stamp, saved to the shared file
+  const seen = await a.get('s1')
+  assert.deepEqual(seen.json.rows.map((r) => [r.content, r.status]), [['From B', 'completed']],
+    'A sees the B write on its next GET, in memory, with no restart')
+  a.dispose()
+  b.dispose()
+})
+
+test('[B3-live-sync] another instance\'s Clear is seen on the next GET, and a newer write from it ends the clear', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-live-clear-'))
+  const a = harness({ profile: dir })
+  a.addAgent('s1')
+  todoWrite(a, 's1', [T('Before', 'in_progress')])
+  const b = harness({ profile: dir })
+  b.addAgent('s1')                                        // has the Before rows in memory
+  await a.http('DELETE', '/plugin/enhance-prompt?session=s1')
+  await sleep(650)                                        // A's debounced save lands
+  const cleared = await b.get('s1')
+  assert.equal(cleared.json.planId, null, 'B drops its stale rows after the other instance cleared the session')
+  assert.deepEqual(cleared.json.rows, [])
+  todoWrite(b, 's1', [T('Reborn', 'in_progress')])       // newer than the clear mark: consumes it, flushes
+  const seen = await a.get('s1')
+  assert.deepEqual(seen.json.rows.map((r) => r.content), ['Reborn'],
+    'A adopts a write newer than its own clear mark instead of staying empty')
+  a.dispose()
+  b.dispose()
+})
+
+test('[B3-guard] a DSH-style compaction appends surface replacements and keeps the raw clear watermark valid', async () => {
+  // Shape taken from DSH 0.3.0-rc.3 dsh-compaction-basic: compaction/start, a log-only
+  // compaction/summary, a user/message checkpoint with surfaceOp replace, compaction/end.
+  // The raw events stay in the log; the prefix the digest covers is never rewritten.
+  const events = [
+    { type: 'user/message', seq: 0, time: 1, data: { content: 'hi' } },
+    { type: 'todo/write', seq: 1, time: 2, data: { todos: [T('Old', 'in_progress')] } },
+  ]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  h.dispose()
+  events.push(
+    { type: 'compaction/start', seq: 2, time: 3, data: {} },
+    { type: 'compaction/summary', seq: 3, time: 4, data: {} },
+    { type: 'user/message', seq: 4, time: 5, data: { content: [{ type: 'text', text: 'summary' }] }, surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 } },
+    { type: 'compaction/end', seq: 5, time: 6, data: {} },
+  )
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  assert.equal((await h2.get('root')).json.planId, null,
+    'the cleared todo/write is still below the watermark after DSH compaction appended to the log')
+  events.push({ type: 'todo/write', seq: 6, time: 7, data: { todos: [T('Fresh', 'in_progress')] } })
+  assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['Fresh'])
+  h2.dispose()
 })
 
 test('[C3] an auto plan still in flight at dispose does not write a plan after unload', async () => {

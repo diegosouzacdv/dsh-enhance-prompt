@@ -528,6 +528,10 @@ export function apply(ctx, config) {
   // --- Durable persistence: Task Plans survive app restarts ---
   const STATE_VERSION = 1
   const stateFile = resolveStateFile()
+  // Raw text of the shared profile file this instance last read/adopted. A GET
+  // compares it again so a save made by another host on the same profile is seen
+  // without a restart (see syncStateFromDisk).
+  let lastDiskRaw = null
 
   let saveTimer = null
   // Ids this instance dropped on purpose (panel clear, pruning, eviction): never re-imported from the shared file.
@@ -573,6 +577,61 @@ export function apply(ctx, config) {
       const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
       return data && data.version === STATE_VERSION ? data : null
     } catch { return null }
+  }
+  /**
+   * Read-through for other hosts on the same profile. There is no shared memory
+   * and no push channel between processes, so the GET (which the client already
+   * polls every 1.5 s) re-reads the profile file and adopts newer stamps from
+   * it. Locally dropped ids stay dropped; a state newer than a local clear mark
+   * supersedes that mark (another host carried the session past the Clear).
+   */
+  function syncStateFromDisk() {
+    let raw
+    try { raw = fs.readFileSync(stateFile, 'utf8') } catch { return }
+    if (raw === lastDiskRaw) return
+    lastDiskRaw = raw
+    try {
+      const data = JSON.parse(raw)
+      if (!data || data.version !== STATE_VERSION) return
+      const cutoff = Date.now() - RETENTION_MS
+      for (const [sid, mark] of (Array.isArray(data.clearedLogs) ? data.clearedLogs : [])) {
+        if (!mark || typeof mark !== 'object' || !(mark.at >= cutoff)) continue
+        const cur = clearedLogs.get(sid)
+        if (!cur || mark.at > cur.at) clearedLogs.set(sid, mark)
+        const st = todoState.get(sid)
+        if (st && st.updatedAt <= mark.at) todoState.delete(sid)
+      }
+      for (const [sid, st] of (Array.isArray(data.todoState) ? data.todoState : [])) {
+        if (!st || typeof st !== 'object' || !(st.updatedAt >= cutoff)) continue
+        const mark = clearedLogs.get(sid)
+        if (mark && st.updatedAt <= mark.at) continue
+        if (forgotten.has(sid)) {
+          if (!mark) continue
+          forgotten.delete(sid)
+          clearedLogs.delete(sid)
+        }
+        const cur = todoState.get(sid)
+        if (!cur || st.updatedAt > cur.updatedAt) todoState.set(sid, st)
+      }
+      for (const [sid, v] of (Array.isArray(data.taskPlanPrefs) ? data.taskPlanPrefs : [])) {
+        if (typeof v === 'boolean' && !taskPlanPrefs.has(sid)) taskPlanPrefs.set(sid, v)
+      }
+      let linksChanged = false
+      for (const [child, link] of (Array.isArray(data.subagentLinks) ? data.subagentLinks : [])) {
+        if (!link || typeof link !== 'object' || !link.parentSid || !(link.createdAt >= cutoff)) continue
+        const cur = subagentLinks.get(child)
+        if (!cur || link.createdAt > cur.createdAt) { subagentLinks.set(child, link); linksChanged = true }
+      }
+      for (const [sid, u] of (Array.isArray(data.usageStats) ? data.usageStats : [])) {
+        if (!u || typeof u !== 'object' || !(u.updatedAt >= cutoff)) continue
+        const cur = usageStats.get(sid)
+        if (!cur || u.updatedAt > cur.updatedAt) usageStats.set(sid, u)
+      }
+      if (linksChanged) linksVersion++
+      pruneTodoState()
+    } catch (err) {
+      console.warn('[enhance-prompt] state sync failed:', err?.message || String(err))
+    }
   }
   /**
    * Union of this instance's entries and the file's: an entry only the file knows (written by another
@@ -664,7 +723,9 @@ export function apply(ctx, config) {
     /* node:coverage ignore next */ // unreachable defensive guard: stateFile is always a string
     if (!stateFile) return
     try {
-      const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      const raw = fs.readFileSync(stateFile, 'utf8')
+      lastDiskRaw = raw
+      const data = JSON.parse(raw)
       if (!data || data.version !== STATE_VERSION) return
       const cutoff = Date.now() - RETENTION_MS // keep 7 days
       for (const [sid, mark] of (data.clearedLogs || [])) {
@@ -1773,7 +1834,10 @@ export function apply(ctx, config) {
               sid = url.searchParams.get('session')
               const since = url.searchParams.get('since')
               // STRICT per-session isolation: never leak another session's plan.
-              if (sid) reconcileFromLog(sid)
+              if (sid) {
+                syncStateFromDisk()
+                reconcileFromLog(sid)
+              }
               const state = sid ? todoState.get(sid) : undefined
               const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
               res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })

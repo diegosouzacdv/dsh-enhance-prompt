@@ -946,6 +946,78 @@ test('forgotten ids are capped (oldest are released first)', async () => {
   assert.equal((await h.http('DELETE', '/plugin/enhance-prompt?session=f1')).status, 200)
 })
 
+test('shared profile sync: a GET adopts newer sections from the file and contains malformed content', async () => {
+  const dir = tmpDir()
+  const h = harness({ profile: dir })
+  h.addAgent('a'); h.addAgent('b'); h.addAgent('marked')
+  h.todo('marked', [T('Local old', 'pending')])
+  const warns = []; const warn = console.warn
+  console.warn = (...x) => warns.push(x.join(' '))
+  try {
+    writeState(dir, 'not json')
+    assert.equal((await h.get('marked')).status, 200, 'a corrupt file still gives a valid GET')
+    assert.ok(warns.some((w) => w.includes('state sync failed')), 'the sync failure is logged')
+    const realParse = JSON.parse
+    JSON.parse = (text) => { if (typeof text === 'string' && text.includes('__syncBoom')) throw 'plain sync failure'; return realParse(text) }
+    try {
+      writeState(dir, '{"version":1,"__syncBoom":true}')
+      assert.equal((await h.get('marked')).status, 200)
+      assert.ok(warns.some((w) => w.includes('plain sync failure')), 'a non-Error throw reaches the warning')
+    } finally {
+      JSON.parse = realParse
+    }
+    writeState(dir, 'null'); await h.get('marked')
+    writeState(dir, { version: 2 }); await h.get('marked')
+    writeState(dir, { version: 1 }); await h.get('marked') // every section missing
+    writeState(dir, { version: 1, clearedLogs: [null] }); await h.get('marked') // cannot destructure that row
+    writeState(dir, {
+      version: 1,
+      clearedLogs: [['bad1', null], ['bad2', 'str'], ['old', { at: 0 }]],
+      todoState: [['bad1', null], ['bad2', 'str'], ['old', { updatedAt: 0 }]],
+      subagentLinks: [['l1', null], ['l2', 'x'], ['l3', { parentSid: '' }], ['l4', { parentSid: 'a', createdAt: 0 }]],
+      usageStats: [['u1', null], ['u2', 5], ['u3', { updatedAt: 0 }]],
+    })
+    await h.get('marked')
+
+    const now = fresh()
+    writeState(dir, {
+      version: 1,
+      clearedLogs: [['marked', { at: now + 1000, watermark: 0 }]],
+      todoState: [
+        ['marked', { updatedAt: now - 100, todos: [T('covered local')], source: 'live' }],
+        ['b', { updatedAt: now, todos: [T('From disk', 'in_progress')], tasks: [], source: 'live' }],
+        ['kid', { updatedAt: now, todos: [T('Kid work', 'pending')], tasks: [], source: 'live' }],
+      ],
+      taskPlanPrefs: [['pnew', true], ['pbad', 'x']],
+      subagentLinks: [['kid', { parentSid: 'a', createdAt: now, name: 'Kid' }]],
+      usageStats: [['u1', { calls: 3, updatedAt: now }]],
+    })
+    assert.equal((await h.get('marked')).json.planId, null, 'the disk clear mark drops the older local rows')
+    assert.deepEqual((await h.get('b')).json.rows.map((r) => r.content), ['From disk'])
+    assert.equal((await h.get('u1')).json.usage.calls, 3)
+    assert.deepEqual((await h.get('a')).json.rows.map((r) => [r.content, r.depth, r.agent]), [['Kid work', 1, 'Kid']])
+
+    // Older disk sections must not downgrade the newer memory (and the pref already in
+    // memory keeps its value instead of the disk one).
+    writeState(dir, {
+      version: 1,
+      todoState: [['b', { updatedAt: now - 500, todos: [T('Older disk')], tasks: [], source: 'live' }]],
+      subagentLinks: [['kid', { parentSid: 'a', createdAt: now - 500, name: 'Old Kid' }]],
+      usageStats: [['u1', { calls: 1, updatedAt: now - 500 }]],
+      taskPlanPrefs: [['pnew', false]],
+    })
+    assert.deepEqual((await h.get('b')).json.rows.map((r) => r.content), ['From disk'])
+    assert.equal((await h.get('u1')).json.usage.calls, 3)
+    assert.deepEqual((await h.get('a')).json.rows.map((r) => r.agent), ['Kid'])
+    h.dispose()
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, STATE), 'utf8'))
+    assert.deepEqual(saved.taskPlanPrefs.find(([k]) => k === 'pnew'), ['pnew', true])
+    assert.equal(saved.taskPlanPrefs.some(([k]) => k === 'pbad'), false)
+  } finally {
+    console.warn = warn
+  }
+})
+
 // ------------------------------------------------------------------ cross-process lock around the save
 const lockOf = (dir) => path.join(dir, STATE + '.lock')
 const holdLock = (dir, mtimeMs) => { fs.writeFileSync(lockOf(dir), String(process.pid)); fs.utimesSync(lockOf(dir), mtimeMs / 1000, mtimeMs / 1000) }
