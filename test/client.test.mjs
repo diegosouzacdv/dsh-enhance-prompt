@@ -199,6 +199,7 @@ function env(opts = {}) {
     return { root, get tree() { return root.tree }, rerender(p) { if (p) root.props = p; root.flush() }, unmount() { root.render = () => {}; for (const i of root.insts.values()) root.cleanup(i); root.insts.clear() } }
   }
   e.win = win
+  e.doc = doc
   e.emitWindow = (type) => (handlers[type] || []).slice().forEach((f) => f({ type }))
   e.docDispatch = (ev) => doc.dispatchEvent(ev)
   return e
@@ -1074,4 +1075,42 @@ test('locales: en.json and pt.json expose the same ui keys, including the clear 
   assert.deepEqual(Object.keys(en.ui).sort(), Object.keys(pt.ui).sort())
   assert.equal(typeof en.ui['panel.clearFailed'], 'string')
   assert.equal(typeof pt.ui['panel.clearFailed'], 'string')
+})
+
+test('panel: polling is gated by Task Plan ON, panel:off and document visibility', async () => {
+  const e = env()
+  e.fetchHandler = (u, o) => (o && o.method ? jsonRes({}) : jsonRes(planState()))
+  e.doc.hidden = true
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, 0, 'a hidden document does not poll')
+  e.doc.hidden = false
+  e.doc.dispatchEvent({ type: 'visibilitychange' })
+  await settle()
+  assert.ok(e.fetchCalls.filter((c) => !c.method).length > 0, 'becoming visible starts polling')
+  const before = e.fetchCalls.filter((c) => !c.method).length
+  e.doc.hidden = true
+  e.doc.dispatchEvent({ type: 'visibilitychange' })
+  e.advance(3000); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, before, 'hidden again pauses the interval')
+  e.doc.hidden = false
+  e.doc.dispatchEvent({ type: 'visibilitychange' }); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, before + 1, 'visible resumes with an immediate poll')
+  e.ls.set('dsh-enhance-prompt-taskplan', '0'); e.emitWindow('dsh-enhance-prompt-taskplan-change'); await settle()
+  const n = e.fetchCalls.filter((c) => !c.method).length
+  e.advance(5000); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, n, 'Task Plan OFF stops polling')
+  e.ls.set('dsh-enhance-prompt-taskplan', '1'); e.emitWindow('dsh-enhance-prompt-taskplan-change'); await settle()
+  assert.ok(e.fetchCalls.filter((c) => !c.method).length > n, 'Task Plan ON resumes polling')
+  app.unmount()
+})
+
+test('panel: a host panel:off stops polling after the option is observed', async () => {
+  const e = env()
+  e.fetchHandler = (u, o) => (o && o.method ? jsonRes({}) : jsonRes(planState({ panel: 'off' })))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.ok(e.fetchCalls.some((c) => !c.method), 'the first GET discovers the option')
+  const n = e.fetchCalls.filter((c) => !c.method).length
+  e.advance(5000); await settle()
+  assert.equal(e.fetchCalls.filter((c) => !c.method).length, n, 'no polling after panel:off is learned')
+  app.unmount()
 })

@@ -317,7 +317,10 @@ window.__ModuleLoader__.load({
 
           // Poll the Host for this session's Task Plan (strict per-session).
           React.useEffect(function() {
+            // No Task Plan, or the host chose `panel: off`: there is nothing to poll.
+            if (!taskPlanOn || panelOff) return undefined;
             var stopped = false;
+            var id = null;
             stampRef.current = null;
             // A new session must never render the previous session's snapshot: clear it
             // before the first poll of the new id returns (C7).
@@ -371,10 +374,27 @@ window.__ModuleLoader__.load({
                   console.warn('[enhance-prompt] Task Plan poll failed: ' + (err && err.message ? err.message : String(err)));
                 });
             }
-            poll();
-            var id = setInterval(poll, 1500);
-            return function() { stopped = true; clearInterval(id); };
-          }, [sessionId]);
+            function stopTimer() {
+              if (id !== null) { clearInterval(id); id = null; }
+            }
+            function start() {
+              if (document.hidden) return;
+              stopTimer();
+              poll();
+              id = setInterval(poll, 1500);
+            }
+            function onVisibility() {
+              if (document.hidden) stopTimer();
+              else start();
+            }
+            start();
+            document.addEventListener('visibilitychange', onVisibility);
+            return function() {
+              stopped = true;
+              stopTimer();
+              document.removeEventListener('visibilitychange', onVisibility);
+            };
+          }, [sessionId, taskPlanOn, panelOff]);
 
           function cycleLayout() {
             var idx = LAYOUTS.indexOf(layout);
