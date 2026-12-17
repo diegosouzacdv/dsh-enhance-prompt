@@ -22,6 +22,45 @@ The plugin market index is at the root of this repository:
    - Keep versions in descending SemVer order (newest first)
 4. Commit and push
 
+### Rules the DSH market enforces on the index (format 1)
+
+The market validates the whole document before listing anything and rejects it on the **first** violated rule
+(DSH docs → *User guide* → *Plugin market* → *Index format reference*). Until v1.8.2 the index shipped
+`metadata.sortKeys.popularity` without `order`, so every read failed with
+`$.metadata.sortKeys.popularity.order must be "asc" or "desc"` and the plugin never appeared in Discover.
+
+- `format` is `1`; `title` is required. A localized text is a string or an object keyed by language that contains `en`.
+- Every `metadata.sortKeys` entry is `{ "title": <localized>, "order": "asc" | "desc" }` — `order` is the initial sort direction.
+- A plugin's `metadata.category`, `metadata.labels` and `metadata.sortKeys` ids must be declared at the root;
+  sort values are finite numbers or `null`; plugin names are unique; `versions` has at least one entry.
+
+`npm test` asserts these rules offline (`market-index.json follows the format-1 rules…`). To run DSH's own
+validator on the file, call `parseMarketIndex(json, url)` from the installed `@deepseek-ai/dsh-plugin-market-index`
+package, with the DSH Electron as Node (`ELECTRON_RUN_AS_NODE=1`); it throws with the JSON path of the offending value.
+
+## Community catalogs
+
+The DSH catalogs (`dsh-plugin-catalog`, which also feeds the `dsh-market` plugin) are generated from the curated list
+[awesome-dsh-plugin/awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin). Listing there is a
+pull request that adds **one** file — never edit the generated READMEs by hand:
+
+| What | Value |
+|---|---|
+| File in that repo | `data/plugins/diegosouzacdv__dsh-enhance-prompt.yml` |
+| Kept in this repo | `.github/catalog/awesome-dsh-plugin.yml` (the same content; edit both together) |
+| `category` | `ui` (valid values are listed in that repo's `contributing.md`) |
+| `description.en` | One line ending with a period; it is checked against the code — no superlatives |
+
+### How to submit
+
+1. The repository needs the `dsh-plugin` GitHub topic (`gh repo edit diegosouzacdv/dsh-enhance-prompt --add-topic dsh-plugin`)
+   and must be at least one day old; `package.json` must declare `dsh.bundle`.
+2. Fork the list, add the file under `data/plugins/` (copy it from `.github/catalog/awesome-dsh-plugin.yml`) and open a PR
+   against its default branch — at most 3 entries per PR.
+3. CI checks the shape (filename = `owner__repo.yml`, URL, category, description, `dsh.bundle`, repo age). A maintainer
+   then reads the repository: the description must match what the code does.
+4. Re-submit when the description changes; PRs that fix a description or move a category are welcome.
+
 ## npm Publication
 
 ### Prerequisites

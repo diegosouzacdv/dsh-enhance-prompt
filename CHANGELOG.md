@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] - 2026-12-17
+
+### Fixed
+- **A ✨ repeated before sending no longer stacks a second plan** — clicking ✨ twice (or enhancing the same draft again) stored a second plan beside the first: the merge dedupes by exact content, so the model's re-phrased tasks never collided and the first plan's tasks stayed pending forever, although the model had only been told about the second list. A manual enhance now **supersedes** the tasks added by the manual enhance before it in the same session as long as no prompt was sent in between (counted from the durable session log; injected messages do not count). The plan keeps its id (same plan, re-rolled), the model's own todos and earlier plans stay, and once the enhanced prompt is sent the documented merge applies as before. Without `session.snapshotEvents()` or with an unreadable log the behavior is the plain merge, with the cause logged
+- **`market-index.json` is accepted by the DSH Plugin Market again** — the market validates the whole document before listing anything, and the index shipped `metadata.sortKeys.popularity` without the required direction, so every read failed with `$.metadata.sortKeys.popularity.order must be "asc" or "desc"` and the plugin never showed up in Discover. The key now declares `"order": "desc"`; the file was re-validated with the installed DSH validator (`parseMarketIndex`), and `npm test` asserts the format-1 rules offline so it cannot regress silently
+
+### Docs
+- README (en/pt) and DETAIL: the new merge-semantics row; TECHNICAL: the supersede rule, the `lastManual` state field and a new pitfall
+- README (en/pt), TECHNICAL and the package `cordis.patch.yml`: why the `shimOnly` preset row stays a manual profile step — a patch entry with an `id` replaces the row's whole `config`, so a bundle cannot append to a shipped preset without freezing its plugin list
+- PUBLISHING: the format-1 rules the market enforces on `market-index.json` and how to run DSH's own validator
+- PUBLISHING: a catalog section — the community `awesome-dsh-plugin` list, its entry file kept in `.github/catalog/` and the submission checklist
+
+### Tests
+- 7 new tests — 5 host scenarios (second ✨ without sending replaces the plan, a sent prompt keeps the merge, injected messages do not count as sending, only the unsent plan is dropped, the decision survives a host restart and degrades to merge without a log), 1 coverage test (unreadable log keeps the merge and warns) and 1 host test that checks `market-index.json` against the format-1 rules. `npm test` now runs 1086 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+
 ## [1.8.1] - 2026-12-16
 
 ### Fixed
@@ -20,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README (en/pt): recipe to enable Task Plan tracking in presets that mount no `dsh-tool-todo` (e.g. `minimal`) via one `shimOnly` row in the profile patch; TECHNICAL: preset-scope and boot-timing mechanics plus three new pitfalls (junction realpath, preset scope, inject timing)
 
 ### Tests
-- 2 new host tests (the shim mounts once the tools service arrives and syncs pre-existing agents; disposal cancels the pending wait) and 5 coverage tests (bundle specifiers, bundle-first resolution, bundle-miss fallback to the bare peer, throwing cancel wait, no-diagnostics while waiting); `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+- 7 new host tests (`shimOnly` mounts only the `todo_write` shim, waits without `ctx.tools`, mounts once the tools service arrives and syncs pre-existing agents, disposal cancels the pending wait; three mount-diagnostics tests — written, missing tools service, unwritable profile dir) and 5 coverage tests (bundle specifiers, bundle-first resolution, bundle-miss fallback to the bare peer, turn/start re-sync without an agents service, throwing cancel wait). `npm test` now runs 1079 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
 
 ## [1.8.0] - 2026-12-16
 

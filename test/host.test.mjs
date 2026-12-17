@@ -1138,3 +1138,118 @@ test('[v1.8.1] shimOnly disposal cancels the pending ctx.tools wait', () => {
   h.provide('tools')
   assert.equal(h.includedRegistries.length, 0, 'a disposed shim instance never mounts')
 })
+
+// --- v1.8.2: a manual enhance whose predecessor was never sent supersedes it ----------------
+const REPLAN = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Recover the four pending items","weight":2,"dependsOn":[]},{"id":"T2","content":"Present the per-item plan","weight":1,"dependsOn":["T1"]}]}</task_list>'
+const REROLL = 'Enhanced.\n<task_list>{"tasks":[{"id":"T1","content":"Third enhancement task","weight":1,"dependsOn":[]}]}</task_list>'
+const plans = (...texts) => {
+  let n = 0
+  return () => (async function* () {
+    yield { type: 'text-delta', text: texts[Math.min(n++, texts.length - 1)] }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })()
+}
+const loggedUserMsg = (text, kind = 'user') => ({ type: 'user/message', data: { content: [{ type: 'text', text }], source: { kind } } })
+const contents = (list) => list.map((t) => t.content)
+const enhance = (h, text) => h.http('POST', '/plugin/enhance-prompt', { text, sessionId: 's1' })
+
+test('[v1.8.2] a second ✨ on a prompt that was never sent replaces the first plan instead of stacking a second one', async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })
+  h.addAgent('s1')
+  const first = await enhance(h, 'do items 1 to 4')
+  assert.deepEqual(contents((await h.get('s1')).json.tasks), ['Create the schema', 'Write the routes'])
+  // The user clicks ✨ again on the untouched result: no prompt was sent in between.
+  const second = await enhance(h, first.json.enhanced)
+  assert.equal(second.status, 200)
+  const g = (await h.get('s1')).json
+  assert.deepEqual(g.tasks.map((t) => [t.id, t.content, t.dependsOn.join()]), [['T1', 'Recover the four pending items', ''], ['T2', 'Present the per-item plan', 'T1']])
+  assert.equal(g.planId, first.json.rev, 'the same plan, re-rolled: its identity is kept')
+})
+
+test('[v1.8.2] once the enhanced prompt is sent, the next ✨ merges into the plan in play', async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })
+  h.addAgent('s1')
+  await enhance(h, 'do items 1 to 4')
+  log.push(loggedUserMsg('Enhanced prompt for doing items 1 to 4')) // sent: the model is working on plan 1
+  await enhance(h, 'and also the report')
+  const g = (await h.get('s1')).json.tasks
+  assert.deepEqual(contents(g), ['Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
+  assert.deepEqual(g.map((t) => t.dependsOn.join()), ['', 'T1', '', 'T3'])
+})
+
+test('[v1.8.2] only prompts the user typed count as sending: notices and the plan inbox do not keep an unsent plan', async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })
+  h.addAgent('s1')
+  await enhance(h, 'do items 1 to 4')
+  log.push(loggedUserMsg('reminder', 'notice'), loggedUserMsg('plan', 'enhance-prompt:task-plan'))
+  await enhance(h, 'do items 1 to 4')
+  assert.deepEqual(contents((await h.get('s1')).json.tasks), ['Recover the four pending items', 'Present the per-item plan'])
+})
+
+test("[v1.8.2] superseding drops only the unsent plan: earlier plans, the model's todos and their links stay", async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN, REROLL) })
+  h.addAgent('s1')
+  todoWrite(h, 's1', [T('Model task', 'in_progress')])
+  await enhance(h, 'do items 1 to 4')
+  log.push(loggedUserMsg('Enhanced prompt for doing items 1 to 4'))
+  await enhance(h, 'and also the report') // merged into the plan in play
+  assert.deepEqual(contents((await h.get('s1')).json.todos), ['Model task', 'Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
+  await enhance(h, 'and also the report') // never sent: supersedes the previous ✨ only
+  const g = (await h.get('s1')).json
+  assert.deepEqual(contents(g.tasks), ['Create the schema', 'Write the routes', 'Third enhancement task'])
+  assert.deepEqual(contents(g.todos), ['Model task', 'Create the schema', 'Write the routes', 'Third enhancement task'])
+  assert.equal(g.todos[1].planTaskId, 'T1')
+})
+
+test('[v1.8.2] the decision is read from the durable log: it survives a host restart and degrades to merge without one', async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN) })
+  h.addAgent('s1')
+  await enhance(h, 'do items 1 to 4')
+  h.dispose()
+  const h2 = harness({ profile: h.profileDir, sessions: { s1: { snapshotEvents: () => log } }, planText: REPLAN })
+  h2.addAgent('s1')
+  await enhance(h2, 'do items 1 to 4')
+  assert.deepEqual(contents((await h2.get('s1')).json.tasks), ['Recover the four pending items', 'Present the per-item plan'])
+  // An older host without session.snapshotEvents: the merge stays (never a wrong replacement).
+  const old = harness({ stream: plans(PLAN, REPLAN) })
+  old.addAgent('s1')
+  await enhance(old, 'do items 1 to 4')
+  await enhance(old, 'do items 1 to 4')
+  assert.deepEqual(contents((await old.get('s1')).json.tasks), ['Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
+})
+
+test('[v1.8.2] market-index.json follows the format-1 rules the DSH market validates before listing anything', () => {
+  // Mirrors the "Index format reference" of dsh-plugin-market-index (format 1): the market
+  // rejects the whole index on the first violated rule, so every rule is asserted here offline.
+  const index = JSON.parse(fs.readFileSync(new URL('../market-index.json', import.meta.url), 'utf8'))
+  const localized = (v) => typeof v === 'string' || (!!v && typeof v === 'object' && typeof v.en === 'string')
+  assert.equal(index.format, 1, 'format is 1')
+  assert.ok(localized(index.title), 'index title is a LocalizedText')
+  const root = index.metadata || {}
+  for (const [id, def] of Object.entries(root.sortKeys || {})) {
+    assert.ok(localized(def.title), 'sort key ' + id + ' has a LocalizedText title')
+    assert.ok(def.order === 'asc' || def.order === 'desc', 'sort key ' + id + ' declares its initial direction (asc | desc)')
+  }
+  const names = new Set()
+  for (const p of index.plugins) {
+    assert.ok(typeof p.name === 'string' && !names.has(p.name), 'plugin name is a unique npm package name')
+    names.add(p.name)
+    if (p.title !== undefined) assert.ok(localized(p.title), p.name + ': title is a LocalizedText')
+    if (p.description !== undefined) assert.ok(localized(p.description), p.name + ': description is a LocalizedText')
+    if (p.homepage !== undefined) assert.ok(/^https?:\/\//.test(p.homepage), p.name + ': homepage is an absolute http(s) URL')
+    if (p.repository !== undefined) assert.equal(typeof p.repository.url, 'string', p.name + ': repository.url is a string')
+    assert.ok(Array.isArray(p.versions) && p.versions.length >= 1, p.name + ': at least one version')
+    const m = p.metadata || {}
+    if (m.category !== undefined) assert.ok(root.categories && root.categories[m.category], p.name + ': category is declared')
+    for (const l of m.labels || []) assert.ok(root.labels && root.labels[l], p.name + ': label ' + l + ' is declared')
+    for (const [k, v] of Object.entries(m.sortKeys || {})) {
+      assert.ok(root.sortKeys && root.sortKeys[k], p.name + ': sort key ' + k + ' is declared')
+      assert.ok(v === null || (typeof v === 'number' && Number.isFinite(v)), p.name + ': sort value of ' + k + ' is finite or null')
+    }
+  }
+})

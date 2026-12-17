@@ -40,7 +40,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **♾️ Até 10.000 tasks** por plano, por lista ao vivo e por árvore composta (o painel renderiza uma janela de 400 linhas em torno da task ativa e a exportação leva tudo)
 - **🔗 Ligação plano↔task persistente** — cada todo é ligado uma vez à task planejada (exato, depois fuzzy, um-para-um) e o vínculo é mantido, então o modelo pode reescrever ou reordenar sem perder peso e dependências
 - **📖 Apoiado no log** — na primeira consulta do painel de uma sessão, a lista ao vivo é reconciliada com o último `todo/write` do log da sessão
-- **➕ Merge, nunca substituição** — aprimorar de novo **soma** as tasks novas ao plano existente (dedup por conteúdo); só o `todo_write` do modelo ou o botão **Limpar** removem tasks
+- **➕ Merge, nunca substituição** — aprimorar de novo **soma** as tasks novas ao plano existente (dedup por conteúdo); só o `todo_write` do modelo ou o botão **Limpar** removem tasks. A única exceção: um ✨ repetido **antes de enviar** (clique duplo, segunda tentativa) refaz as tasks do aprimoramento anterior em vez de empilhar um segundo plano
 - **🔒 Isolamento por sessão** — cada sessão vê apenas o próprio plano (`sessionId` exato via hook `inject` do slot)
 - **💾 Persistência durável** — planos, status ao vivo e preferências são salvos em `<profile>/enhance-prompt-state.json` (escrita atômica, retenção de 7 dias) e **sobrevivem a reinícios**
 - **🎨 Segue o tema** — todas as cores usam tokens de tema do DSH (`--dsw-alias-*`); o plugin acompanha o tema claro/escuro aplicado, com zero cores hardcoded
@@ -87,6 +87,7 @@ modelo chama todo_write ──> evento tool/call (espelho instantâneo)
 | Ação | Efeito |
 |---|---|
 | Aprimorar / enviar prompt com plano existente | Tasks novas são **anexadas** (dedup por conteúdo); as existentes mantêm o status |
+| ✨ de novo antes de enviar o prompt aprimorado (clique duplo, segunda tentativa) | **Substitui** as tasks que o ✨ anterior adicionou — aquele prompt nunca foi enviado, então o plano nunca entrou em jogo (mesmo plano, refeito; os todos do modelo e os planos anteriores ficam). Log de sessão ilegível → merge normal |
 | Modelo atualiza via `todo_write` | A lista do modelo é autoritativa; ele pode concluir, reordenar ou podar tasks |
 | Erro durante a execução | Task `Debug: ...` auto-injetada (máx. 3, deduplicadas; só quando existe lista ao vivo). O próximo `todo_write` do modelo substitui a lista e pode removê-la |
 | Auto-plano (qualquer mensagem direta, toggle ligado) | Mesmo merge do aprimoramento manual, em background; cooldown de 5 s por sessão. Geração sem tasks é grátis: não registra usage nem consome cooldown/teto |
@@ -190,6 +191,8 @@ O botão ✨, o painel e o `/enhance` se instalam sozinhos. O que é **opcional*
         config:
           shimOnly: true
 ```
+
+**Por que esta linha é um passo manual no _seu_ perfil e não algo que o bundle traz:** um bundle não consegue anexar uma linha a um preset que já vem no app. Uma entrada de patch com `id` e sem `insert` substitui o `config` inteiro daquela linha — o próprio guia de upgrade do DSH manda "copiar o `config` completo da declaração no `presets/<name>.patch.yml` do bundle `@deepseek-ai/dsh-web-app` instalado" — então a única forma de acrescentar um plugin ao `minimal` é redeclarar a lista de plugins completa. Se o bundle fizesse isso, o `minimal` de todo usuário ficaria congelado na lista que copiamos: um upgrade posterior do DSH que renomeasse ou adicionasse um pacote do preset seria silenciosamente desfeito, e o seu próprio `cordis.patch.yml` (aplicado depois de todas as camadas de bundle) o sobrescreveria de qualquer jeito. Uma linha no seu perfil mantém o preset sob o seu controle.
 
 Reinicie o app. Se o rastreio não começar, leia os snapshots de diagnóstico na pasta do perfil — `enhance-prompt-shim-diag-preset.json` (instância do preset) e `enhance-prompt-shim-diag.json` (instância raiz). `peer: true` + `registered: true` é o estado saudável; `peerSource` mostra como o pacote de tools do DSH resolveu (`bundle` pela instalação do app, `bare` pelo peer, `none` = rastreio desligado).
 

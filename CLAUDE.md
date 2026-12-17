@@ -35,7 +35,7 @@ No env file and no local services. The host reads `DSH_PROFILE_DIR` (or `DSH_PRO
 
 | Check | Command | Notes |
 |---|---|---|
-| test | `npm test` | 1067 tests, ~90 s (6 files run sequentially; DSH tool peers resolved by `test/shims/register.mjs`) |
+| test | `npm test` | 1086 tests, ~60 s (6 files run sequentially; DSH tool peers resolved by `test/shims/register.mjs`) |
 | coverage | `npm run coverage` | must stay at 100% lines/branches/functions for `index.js` and `client.js` |
 
 Single test: `node --test --test-name-pattern="<name>" test/coverage.test.mjs`
@@ -65,7 +65,7 @@ Two halves, per the DSH bundle model:
   `session/event`, `agent/error`, `subagent/start`; feeds plan instructions through `ctx.systemPrompt`.
 - **Enhance**: sanitize → build Deep context (workspace + recent messages) → `llm.prepareCall` (lowest reasoning
   effort, capped `maxTokens`) or `llm.stream` → `parseTaskList` extracts the `<task_list>` JSON block.
-- **Task Plan**: per-session state (`todoState`) merges plans and committed `todo/write` snapshots, never replaces;
+- **Task Plan**: per-session state (`todoState`) merges plans and committed `todo/write` snapshots, never replaces — except a manual enhance whose result was never sent, which supersedes the previous one (`lastManual`);
   persisted to the profile JSON with atomic writes, a file lock and merge-with-disk.
 - **Client** (`client.js`, browser): slots `conversation.input.right` and `conversation.composer.dock`, polls the
   GET route with `since=<stamp>`, theme colors only from `--dsw-alias-*` tokens.
@@ -99,6 +99,10 @@ Two halves, per the DSH bundle model:
 - **v1.5.0 DSH 44.7.0 audit** — done (subagent tree, committed-only tracking, failure detection)
 - **v1.6.0 Cost controls** — done (smart auto plan, lowest effort, output caps, cancellation, owner-only route)
 - **v1.6.2 Multi-process-safe persistence** — done (file lock, merge-with-disk, 100% coverage)
+- **v1.7.0 Resizable floating panels** — done (drag corner/free edges, viewport-clamped, size remembered per profile)
+- **v1.8.0 Task Plan tracking in any preset** — done (plugin-provided `todo_write` shim, plan delivered by inbox under a complete persona)
+- **v1.8.1 Shim deployment fixes** — done (bundle-first peer resolution, preset-scope `shimOnly` instance, `ctx.inject` boot timing, mount diagnostics)
+- **v1.8.2 Unsent-plan supersede** — done (a ✨ repeated before sending re-rolls the previous plan instead of stacking a second one)
 
 > **Full details:** `.agents/reference/state/completed-features.md`
 
