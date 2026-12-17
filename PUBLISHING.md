@@ -15,12 +15,16 @@ The plugin market index is at the root of this repository:
 
 ### How to update the index after a new release
 
-1. Push the new version to GitHub
-2. Get the new commit SHA: `git rev-parse HEAD`
+1. Publish the version to npm first — an index entry that points at a version the registry does not have cannot be installed.
+2. Read the real publish time from the registry (format-1 entries carry no commit SHA):
+   ```powershell
+   npm view @diegosouzacdv/dsh-enhance-prompt time --json
+   [DateTimeOffset]::Parse('<the new version's time>').ToUnixTimeSeconds()
+   ```
 3. Update `market-index.json`:
-   - Add a new entry to `versions[]` with the new version, timestamp, and commit SHA
-   - Keep versions in descending SemVer order (newest first)
-4. Commit and push
+    - Add a new entry at the top of `versions[]` (descending SemVer order) with `version`, `publishTimestamp` (unix seconds),
+      `source: { "type": "npm" }` and `engines.dsh`, copying the previous entry
+4. Run `npm test` (it checks the format-1 rules) and DSH's validator as described below, then commit and push
 
 ### Rules the DSH market enforces on the index (format 1)
 
