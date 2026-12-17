@@ -176,7 +176,10 @@ export async function loadDshTools(importer = (specifier) => import(specifier)) 
   for (const [source, indexSpec, pipelineSpec] of attempts) {
     try {
       const [tools, pipeline] = await Promise.all([importer(indexSpec), importer(pipelineSpec)])
-      if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') continue
+      if (typeof tools?.defineTool !== 'function' || typeof pipeline?.AgentToolRegistry !== 'function') {
+        lastError = new Error('unexpected exports from the ' + source + ' dsh-tools')
+        continue
+      }
       dshToolsError = null
       dshToolsSource = source
       return {
@@ -336,7 +339,7 @@ function setupTodoShim(ctx, stateFile, diagFile) {
     }
     if (current === todoShim) {
       shimShownFor.add(agent)
-      shimDiag.shown++
+      shimDiag.shown = shimShownFor.size
       return
     }
     if (current) {
@@ -344,13 +347,13 @@ function setupTodoShim(ctx, stateFile, diagFile) {
       if (shimShownFor.has(agent)) {
         shimRegistry.set(agent, [])
         shimShownFor.delete(agent)
-        shimDiag.shown--
+        shimDiag.shown = shimShownFor.size
       }
       return
     }
     shimRegistry.set(agent, [TODO_WRITE_TOOL])
     shimShownFor.add(agent)
-    shimDiag.shown++
+    shimDiag.shown = shimShownFor.size
   }
   if (dshTools && typeof toolsSvc?.include === 'function' && typeof toolsSvc?.get === 'function') {
     try {
@@ -1291,7 +1294,7 @@ export function apply(ctx, config) {
         if (arr) arr.push(child)
         else anchored.set(at, [child])
       }
-      return { sid, depth, view, anchored, i: 0, queue: loose.slice(), looseDepth: depth }
+      return { sid, depth, view, anchored, i: 0, queue: loose.slice() }
     }
     function labelOf(sid) {
       const l = subagentLinks.get(sid)

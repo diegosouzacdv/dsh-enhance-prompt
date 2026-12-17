@@ -1143,6 +1143,12 @@ test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', asy
   assert.equal(await loadDshTools(async () => { throw new Error('not installed') }), null)
   assert.equal(await loadDshTools(async () => ({})), null)
   assert.equal(await loadDshTools(async (s) => (s.endsWith('/pipeline') ? {} : { defineTool: () => {} })), null)
+  // C8: malformed exports must record a real reason (not the string "null") in the shim diagnostics
+  const dh = harness()
+  const diag = JSON.parse(fs.readFileSync(path.join(dh.profileDir, 'enhance-prompt-shim-diag.json'), 'utf8'))
+  assert.match(diag.peerError, /unexpected exports from the .* dsh-tools/)
+  assert.equal(diag.peerSource, 'none')
+  dh.dispose()
   const ok = await loadDshTools(async () => ({ defineTool: () => {}, ToolArgsError: class {}, ToolContextUnavailableError: class {}, AgentToolRegistry: class {} }))
   assert.equal(typeof ok.defineTool, 'function')
   assert.equal(typeof ok.AgentToolRegistry, 'function')
