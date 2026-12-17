@@ -837,6 +837,10 @@ test('tree-only unchanged response and POST addressed to an agent without a sess
   h.addAgent('zz', { session: undefined })
   const r = await h.post(LONG, 'zz')
   assert.equal(r.status, 200); assert.equal(r.json.usageTotals.calls, 1, 'the explicitly addressed agent is billed to its own id')
+  // Defensive `usageTotals || null`: the response's sid is sessionId while enhanceText counted agent.id.
+  h.addAgent('wanted', { id: 'other', session: undefined })
+  const r2 = await h.post(LONG, 'wanted')
+  assert.equal(r2.status, 200); assert.equal(r2.json.usageTotals, null)
 })
 
 test('subagent/start: a payload whose properties throw while linking is contained', async () => {
@@ -1149,6 +1153,7 @@ test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', asy
   assert.match(diag.peerError, /unexpected exports from the .* dsh-tools/)
   assert.equal(diag.peerSource, 'none')
   dh.dispose()
+  assert.equal(await loadDshTools(async () => { throw 'plain peer failure' }), null, 'non-Error peer failure is stringified')
   const ok = await loadDshTools(async () => ({ defineTool: () => {}, ToolArgsError: class {}, ToolContextUnavailableError: class {}, AgentToolRegistry: class {} }))
   assert.equal(typeof ok.defineTool, 'function')
   assert.equal(typeof ok.AgentToolRegistry, 'function')
