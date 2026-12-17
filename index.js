@@ -1934,6 +1934,13 @@ export function apply(ctx, config) {
           // store the plan under the wrong session.
           const agent = agents.get(sessionId)
           if (!agent) {
+            // No live session at all keeps the historical 409/boot message; an
+            // unknown id while other sessions exist is a 404 for that id.
+            if (agents.list().length === 0) {
+              res.writeHead(409, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'No active session found. Open a session and select a model first.' }))
+              return
+            }
             res.writeHead(404, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ error: 'Session not found: ' + sessionId }))
             return

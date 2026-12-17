@@ -754,7 +754,7 @@ test('route: GET shapes (no session, unchanged stamp, tree-only) and POST sessio
   // [A2] an explicit live session id is required: unknown -> 404, missing -> 400
   assert.equal((await h.post(LONG, 'unknown')).status, 404)
   assert.equal((await h.post(LONG, undefined)).status, 400)
-  assert.equal((await harness({}).post(LONG, 'x')).status, 404)
+  assert.equal((await harness({}).post(LONG, 'x')).status, 409)
   // abort wiring: res.on('close') aborts only unfinished responses; res.off optional
   let close
   const w = harness({ agents: ['s'], stream: () => (async function* () { await new Promise((r) => setTimeout(r, 30)); yield { type: 'text-delta', text: PLAN }; yield { type: 'finish' } })() })
