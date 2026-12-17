@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README (en/pt) and DETAIL: the new merge-semantics row; TECHNICAL: the supersede rule, the `lastManual` state field and a new pitfall
 - README (en/pt), TECHNICAL and the package `cordis.patch.yml`: why the `shimOnly` preset row stays a manual profile step — a patch entry with an `id` replaces the row's whole `config`, so a bundle cannot append to a shipped preset without freezing its plugin list
 - PUBLISHING: the format-1 rules the market enforces on `market-index.json` and how to run DSH's own validator
+- PUBLISHING: a catalog section — the community `awesome-dsh-plugin` list, its entry file kept in `.github/catalog/` and the submission checklist
 
 ### Tests
 - 7 new tests — 5 host scenarios (second ✨ without sending replaces the plan, a sent prompt keeps the merge, injected messages do not count as sending, only the unsent plan is dropped, the decision survives a host restart and degrades to merge without a log), 1 coverage test (unreadable log keeps the merge and warns) and 1 host test that checks `market-index.json` against the format-1 rules. `npm test` now runs 1086 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
