@@ -1908,21 +1908,18 @@ export function apply(ctx, config) {
           const taskPlanEnabled = parsed.taskPlan !== false
 
           const sessionId = parsed.sessionId
-          let agent = null
-          if (sessionId) {
-            agent = agents.get(sessionId)
+          if (typeof sessionId !== 'string' || !sessionId.trim()) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'sessionId is required and must be a non-empty string.' }))
+            return
           }
+          // Strict per-session targeting: never fall back to another (or the most
+          // recent) agent — that would use another session's model/conversation and
+          // store the plan under the wrong session.
+          const agent = agents.get(sessionId)
           if (!agent) {
-            const agentList = agents.list()
-            if (agentList.length > 0) {
-              agent = agentList[agentList.length - 1]
-            }
-          }
-
-          // No active session/agent — cannot resolve model
-          if (!agent) {
-            res.writeHead(409, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: 'No active session found. Open a session and select a model first.' }))
+            res.writeHead(404, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Session not found: ' + sessionId }))
             return
           }
 

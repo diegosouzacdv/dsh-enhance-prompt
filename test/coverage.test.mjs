@@ -751,10 +751,10 @@ test('route: GET shapes (no session, unchanged stamp, tree-only) and POST sessio
   const g1 = (await h.get('a')).json
   const g2 = (await h.get('a', '&since=' + encodeURIComponent(g1.stamp))).json
   assert.equal(g2.unchanged, true)
-  // unknown session id falls back to the most recent agent; no agents at all -> 409
-  assert.equal((await h.post(LONG, 'unknown')).status, 200)
-  assert.equal((await h.post(LONG, undefined)).status, 200)
-  assert.equal((await harness({}).post(LONG, 'x')).status, 409)
+  // [A2] an explicit live session id is required: unknown -> 404, missing -> 400
+  assert.equal((await h.post(LONG, 'unknown')).status, 404)
+  assert.equal((await h.post(LONG, undefined)).status, 400)
+  assert.equal((await harness({}).post(LONG, 'x')).status, 404)
   // abort wiring: res.on('close') aborts only unfinished responses; res.off optional
   let close
   const w = harness({ agents: ['s'], stream: () => (async function* () { await new Promise((r) => setTimeout(r, 30)); yield { type: 'text-delta', text: PLAN }; yield { type: 'finish' } })() })
@@ -828,15 +828,15 @@ test('reconcile signature tolerates log entries without status or content', asyn
   assert.equal((await h.get('s')).status, 200)
 })
 
-test('tree-only unchanged response and POST without a resolvable session id', async () => {
+test('tree-only unchanged response and POST addressed to an agent without a session object', async () => {
   const h = harness({ agents: [] })
   h.emit('subagent/start', { id: 'c', parentSessionId: 'p' }); h.todo('c', [T('child only')])
   const g1 = (await h.get('p')).json
   const g2 = (await h.get('p', '&since=' + encodeURIComponent(g1.stamp))).json
   assert.equal(g2.unchanged, true); assert.equal(g2.planId, 'tree')
   h.addAgent('zz', { session: undefined })
-  const r = await h.post(LONG, undefined)
-  assert.equal(r.status, 200); assert.equal(r.json.usageTotals, null)
+  const r = await h.post(LONG, 'zz')
+  assert.equal(r.status, 200); assert.equal(r.json.usageTotals.calls, 1, 'the explicitly addressed agent is billed to its own id')
 })
 
 test('subagent/start: a payload whose properties throw while linking is contained', async () => {

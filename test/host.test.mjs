@@ -909,6 +909,26 @@ test('malformed bodies are rejected with 400/413, never a confusing 500', async 
   assert.equal((await h.http('PATCH', '/plugin/enhance-prompt', JSON.stringify({ sessionId: 5, taskPlan: true }))).status, 200)
 })
 
+test('[A2] POST requires an explicit, live sessionId (never falls back to the most recent agent)', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  const before = h.llmCalls.length
+  const missing = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please' })
+  assert.equal(missing.status, 400)
+  assert.match(missing.json.error, /sessionId/)
+  const blank = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: '   ' })
+  assert.equal(blank.status, 400)
+  const wrongType = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 7 })
+  assert.equal(wrongType.status, 400)
+  const unknown = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 'ghost' })
+  assert.equal(unknown.status, 404)
+  assert.match(unknown.json.error, /not found/i)
+  assert.equal(h.llmCalls.length, before, 'no LLM call for a rejected session id')
+  const ok = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(ok.status, 200)
+  fakeNow += 4000 // leave the shared global rate-limit window clean for the next test
+})
+
 
 // --- system-test cycle 1 additions (skill system-test, uncommitted version; gate approved 2026-12-13) ---
 
