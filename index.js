@@ -682,6 +682,9 @@ export function apply(ctx, config) {
   const temperature = Number.isFinite(config.temperature) ? config.temperature : undefined
   const maxContextChars = Number.isFinite(config.maxContextChars) && config.maxContextChars >= 0 ? Math.floor(config.maxContextChars) : 4000
   const panelMode = config.panel === 'off' ? 'off' : 'on'
+  // BR-159: while true (default) the Client shadows DSH's own todo_write card whenever the Task
+  // Plan panel is on. Read from the row config by the Client, and repeated on every GET answer.
+  const hideNativeTodoCard = config.hideNativeTodoCard !== false
   // BR-156: served UI strings — the locale dicts ship with the package and ride on
   // every GET answer so the client can localize the ✨ tooltip and the panel title.
   const here = path.dirname(fileURLToPath(import.meta.url))
@@ -1688,12 +1691,12 @@ export function apply(ctx, config) {
               const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
               res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
               if (!hasTree) {
-                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
+                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
                 return
               }
               const stamp = treeStamp(sid)
               if (since && since === stamp) {
-                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode, ui: servedUi }))
+                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
                 return
               }
               res.end(JSON.stringify({
@@ -1707,14 +1710,14 @@ export function apply(ctx, config) {
                 stamp,
                 rows: composeRows(sid),
                 usage: usageStats.get(sid) || null,
-                panel: panelMode,
+                panel: panelMode, hideNativeTodoCard: hideNativeTodoCard,
                 ui: servedUi,
               }))
             } catch (err) {
               console.warn('[enhance-prompt] Task Plan GET failed' + (sid ? ' for session ' + sid : '') + ':', err?.stack || err?.message || String(err))
               // Headers already sent (status locked to 200): only the body is completed; otherwise the
               // degraded answer is written from scratch. Either way the client gets a parseable plan.
-              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: null, panel: panelMode, ui: servedUi })
+              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi })
               if (!res.headersSent) {
                 res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
               }

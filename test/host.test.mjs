@@ -470,6 +470,30 @@ test('panel option is exposed to the client', async () => {
   assert.equal((await harness().get('nope')).json.panel, 'on')
 })
 
+test('hideNativeTodoCard option is exposed to the client', async () => {
+  // The Client shadows DSH's own todo_write card only while this is true; it reads the option from
+  // the synced row config and, when that did not reach it, from every full GET answer.
+  const h = harness({ config: { hideNativeTodoCard: false } })
+  todoWrite(h, 's1', [T('A', 'in_progress')])
+  const r = await h.get('s1')
+  assert.equal(r.json.hideNativeTodoCard, false)
+  assert.equal(r.json.panel, 'on', 'independent of `panel`')
+  const other = harness({ config: { hideNativeTodoCard: 'no', panel: 'off' } })
+  other.addAgent('s1')
+  const r2 = await other.get('s1')
+  assert.equal(r2.json.hideNativeTodoCard, true, 'only the boolean false keeps the card')
+  assert.equal(r2.json.panel, 'off')
+  assert.equal((await harness().get('nope')).json.hideNativeTodoCard, true, 'default')
+  // every GET shape carries it, as it carries `panel`
+  const stale = harness({ config: { hideNativeTodoCard: false } })
+  stale.addAgent('s1')
+  todoWrite(stale, 's1', [T('A')])
+  await stale.get('s1')
+  const again = await stale.http('GET', '/plugin/enhance-prompt?session=s1&since=' + encodeURIComponent((await stale.get('s1')).json.stamp))
+  assert.equal(again.json.unchanged, true)
+  assert.equal(again.json.hideNativeTodoCard, false, 'the unchanged answer too')
+})
+
 test('GET never answers 500: a throwing session/row composition degrades gracefully and is logged with its stack', async () => {
   // Regression (live v1.6.4): right after a host restart the panel's GET answered 500 in a burst
   // (the only catch is the POST one, which hides the stack), the panel froze on a stale snapshot

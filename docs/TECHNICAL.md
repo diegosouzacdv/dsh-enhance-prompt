@@ -192,7 +192,7 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 | Método | Entrada | Saída | Notas |
 |---|---|---|---|
 | `POST` | `{ text, sessionId?, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` | 415 (content-type), 413 (>100 KB), 400 (JSON inválido/texto vazio), 409 (sem sessão), **500** para qualquer falha de `enhanceText` (inclui rate limit, timeout e modelo ausente, com a mensagem em `error`; não existe 429). Sem `sessionId` válido, cai no último agente de `agents.list()` |
-| `GET` | `?session=<id>&since=<stamp>?&ui=1` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel, ui }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true, ui }`. Na primeira chamada de cada sessão reconcilia com o log. As três respostas GET (sem-árvore, `unchanged` e completa) carregam `ui: { en, pt }` — os dicionários `ui.*` dos locales do pacote, lidos no `apply()`. `Cache-Control: no-store` |
+| `GET` | `?session=<id>&since=<stamp>?&ui=1` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel, hideNativeTodoCard, ui }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true, ui }`. Na primeira chamada de cada sessão reconcilia com o log. As três respostas GET (sem-árvore, `unchanged` e completa) carregam `panel` e `hideNativeTodoCard` (opções da UI do client, BR-159) e `ui: { en, pt }` — os dicionários `ui.*` dos locales do pacote, lidos no `apply()`. `Cache-Control: no-store` |
 | `PATCH` | `{ sessionId, taskPlan }` | `{ ok }` | Alimenta o auto-plano. 400 em JSON inválido; sem validação de content-type nem de tamanho |
 | `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes e cancela agente + subagentes (best-effort) |
 | `OPTIONS` | — | 204 | Preflight (mesma origem, sem headers CORS) |
@@ -211,8 +211,11 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 |---|---|---|
 | `conversation.input.right` | Card `[D/Q] [✨] [✓]` | session |
 | `conversation.composer.dock` | Painel Task Plan (row própria abaixo das infos do composer) | session |
+| `tool.call.toolview` (keyed, `key: 'todo_write'`, `priority: -1`) | Sombra do cartão nativo de `todo_write`: um componente que devolve `null`, registrado só enquanto o Task Plan está ligado (BR-159) | session |
 
 Registro padrão: `ctx.slots.inject(slot, () => ctx.slots.register({ name, id, order, label, inject }, Component))`.
+
+Sombra keyed (cartão nativo): `ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'todo_write', priority: -1 }, HiddenTodoRow))`. Em um slot `kind: 'keyed'` as entradas com a mesma chave convivem pela **`priority`** (ascendente; as visões nativas ficam em `0`) e **renderiza a entrada viva de menor prioridade**; descartar o registro devolve a visão nativa. Mesma chave **e mesma prioridade** que outro registro lança erro nomeando o ocupante — por isso `-1` e não `0` (ver abaixo, "Cartão nativo de `todo_write`").
 
 ### Rascunho do composer
 
@@ -243,11 +246,19 @@ Opacidades/glows via `color-mix(in srgb, <token> N%, transparent)`.
 
 O client não tem strings compiladas para o tooltip do ✨ nem para o título do painel: elas vêm dos locales servidos pela rota. No mount do card, **um** `GET ?ui=1` por `sessionId` lê `data.ui[locale]`, onde `localeId()` mapeia idiomas `pt*` do `navigator.language` para `pt` e qualquer outro para `en`; só dicionários com `spark.tooltip` string são aplicados (`uiStrings`), e falha de rede, resposta não-JSON, `ui` ausente ou chave não-string **mantêm as strings embutidas** (também usadas como base do título composto com os sufixos de uso/cancelamento). A resposta tardia após o unmount é descartada por guard `stopped`. O painel não faz fetch próprio: consome `data.ui` do poll GET (`panel.title`), mantendo `Task Plan` quando a `ui` não serve dicionário válido para o idioma.
 
+### Cartão nativo de `todo_write` (BR-159)
+
+Cada chamada `todo_write` faz o DSH desenhar um **cartão de checklist** na conversa (`@deepseek-ai/dsh-client-ui-tool`, `toolviews/todo-row.tsx`: registro keyed `key: 'todo_write'` no slot `tool.call.toolview`). Nem a tool (`dsh-tool-todo`) nem a UI de tools têm opção para escondê-lo, e como o shim do plugin usa o mesmo nome de fio (`TODO_WRITE_TOOL`), o cartão aparece em qualquer preset. Com o painel ligado, ele é uma segunda cópia, mais pobre, do plano — sem progresso, sub-tasks nem uso.
+
+**Como a sombra funciona**: o client registra uma visão com a mesma chave e `priority: -1` — abaixo da nativa (`0`) — que devolve `null`; a chamada atômica desenha exatamente o que a visão devolve (`ToolCallTree.tsx`: `renderSlot('tool.call.toolview', …)`), então não sobra cartão vazio. **Descartar o registro devolve a visão nativa na hora**: é o que o ✓ faz, sem F5. Armadilha: mesma chave **e mesma prioridade** que outro registro (outro plugin sombreando o `todo_write` em `-1`) lança erro nomeando o ocupante; o registro vai num `try/catch` que avisa no console uma vez por tentativa e deixa o cartão nativo em paz (nova tentativa só no próximo ciclo off/on do ✓). `tool.call.toolview` não entra no `dsh.client.inject` do `package.json`: a ordem em relação ao `dsh-client-ui-tool` não importa (prioridades diferentes), e declarar essa dependência bloquearia o módulo onde o pacote não existisse.
+
+**Quando a sombra existe**: `hideNativeTodoCard && !panelOff && isTaskPlanEnabled()` — ou seja, só enquanto o painel pode substituir o cartão (`hideNativeTodoCard: false` ou `panel: off` o mantêm). As duas opções chegam ao client por dois caminhos: (1) o `apply(ctx, config)` do módulo cliente recebe a config da linha do plugin sincronizada pelo carregador (`dsh-client-modules`, `src/client/entries.ts`: módulo cliente **sem** `Config` exportado recebe a config da linha — o nosso `client.js` não exporta); (2) rede de segurança, o Host repete `panel` e `hideNativeTodoCard` em **toda** resposta do `GET` (sem-árvore, `unchanged` e completa), lidos antes do corte `unchanged` — uma mudança vinda pelo `GET` sincroniza a sombra na hora. A transição é única por estado (flag `todoViewOn`): um `inject` ao ligar, um dispose ao desligar, tolerando um slot que não devolva disposer. O listener do evento de toggle (`dsh-enhance-prompt-taskplan-change`) e o registro saem no dispose do plugin.
+
 ### Preferências do client (`localStorage`)
 
 | Chave | Valor |
 |---|---|
-| `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle; ausente = ligado) |
+| `dsh-enhance-prompt-taskplan` | `'1'`/`'0'` (toggle; ausente = ligado) — liga/desliga também a sombra do cartão nativo (BR-159) |
 | `dsh-enhance-prompt-task-layout` | `bottom` \| `right-bottom` \| `right-top` \| `left-top` \| `left-bottom`. Nos quatro layouts laterais (cartão fixo de 310px, `overflow: hidden`) o header **quebra linha** (`flex-wrap: wrap`, `row-gap` 6px) para nenhum controle ser cortado, e a linha quebrada (contadores + botões) fica **centralizada** (`justify-content: center`; a 1ª linha não se move porque a barra de progresso tem `flex: 1` e a preenche); no `bottom` segue numa linha, título à esquerda |
 | `dsh-enhance-prompt-task-size` | `{"width":<int>,"height":<int>}` dos painéis flutuantes — **um tamanho só, compartilhado** pelos quatro layouts laterais. Gravado apenas no `pointerup` (não a cada movimento). Ausente/corrupto = padrão (`width` 310, altura `min(64vh, 560px)`). Redimensionamento: só as **bordas livres** recebem alça (a âncora nunca se move — em `right-bottom` as bordas móveis são a esquerda e o topo, e o canto fica no topo-esquerdo); canto = largura+altura, borda vertical = largura, borda horizontal = altura. **Clamp** sempre: largura em `[220, vw−28]`, altura em `[160, vh−70]` — o painel nunca sai da tela. Duplo clique numa alça = tamanho padrão (`null` gravado). Listeners de `pointermove/pointerup` no `document` só durante o arrasto (removidos no `pointerup` e no unmount) |
 
@@ -280,7 +291,7 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | `ctx.agents.get(sessionId)` / `.list()` | Resolução do agente/modelo |
 | `ctx.workingDirectory.get(session)` | Diretório efetivo da sessão |
 | `window.__ModuleLoader__.load({ id, factory })` | Registro do Client (id = nome do pacote npm) |
-| `ctx.slots.inject / ctx.slots.register` | UI nos slots; `inject: sessionId => props` fornece o sessionId exato |
+| `ctx.slots.inject / ctx.slots.register` | UI nos slots; `inject: sessionId => props` fornece o sessionId exato. Slot keyed: `{ name, key, priority }` — mesma chave convive por prioridade e a menor viva renderiza (sombra do cartão `todo_write`) |
 | `inputActions.setDraft / notify` | Props do slot do composer |
 
 ---
@@ -341,6 +352,7 @@ O client não tem strings compiladas para o tooltip do ✨ nem para o título do
 | 50 | O Cordis só inicia um plugin quando todos os serviços do `inject` estático resolvem; sem `tools` nessa lista (a raiz não pode declará-la), a instância do preset arrancava antes do serviço e via `ctx.tools === undefined` | Espera pelo serviço com `ctx.inject(['tools'], cb)` — o contrato que o `dsh-tool-fs` declara estaticamente para `attachments`; o `dispose` cancela a espera pendente (v1.8.1) |
 | 51 | Clique duplo no ✨ (ou um segundo ✨ no mesmo rascunho) empilhava dois planos: o dedup é por texto exato, a paráfrase do LLM não colidia, e as tasks do primeiro plano ficavam pendentes para sempre — o modelo só recebia a lista do segundo | Um ✨ manual supersede as tasks do ✨ anterior enquanto nenhum prompt direto foi enviado na sessão (`lastManual.userSeq`); log ilegível → merge (v1.8.2) |
 | 52 | Automatizar a linha `shimOnly` do preset pelo `dsh.bundle.patch` do plugin: o dialeto só anexa rows de topo/`group: true`; tocar num preset é override por `id` que troca o `config` inteiro | Não automatizar de propósito — o bundle congelaria a lista de plugins do preset para todo usuário e perderia para o `cordis.patch.yml` do perfil; a linha fica como passo manual documentado no README (v1.8.2) |
+| 53 | Com o painel ligado, cada `todo_write` desenhava também o cartão de checklist nativo do DSH: duas listas da mesma coisa na conversa, e nem `dsh-tool-todo` nem a UI de tools têm opção para esconder o cartão | Sombra no slot keyed `tool.call.toolview` com a mesma chave (`todo_write`) e `priority: -1`: a entrada viva de menor prioridade renderiza, então a sombra (devolve `null`) substitui a nativa e descartá-la a devolve na hora — o cartão segue o ✓ sem F5. Mesma chave + mesma prioridade lança erro (daí `-1`, com `try/catch`); `hideNativeTodoCard: false` ou `panel: off` mantêm o cartão (v1.9.0) |
 
 ---
 
