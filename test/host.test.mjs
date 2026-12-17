@@ -1453,3 +1453,22 @@ test('[B6] swallowed bookkeeping failures leave an actionable console.warn', asy
     console.warn = realWarn
   }
 })
+
+test('[C2] a transient session-log failure is retried on the next GET', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('Recovered', 'in_progress')] } }]
+  let reads = 0
+  const h = harness({ sessions: { s1: { snapshotEvents: () => { reads++; if (reads === 1) throw new Error('cold log'); return events } } } })
+  h.addAgent('s1')
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h.get('s1')).json.planId, null, 'first GET: the log is not readable yet')
+    assert.ok(warns.some((w) => w.includes('session log read failed')))
+    const second = await h.get('s1')
+    assert.deepEqual(second.json.rows.map((r) => r.content), ['Recovered'], 'the next GET retries and reconciles')
+    assert.equal(reads, 2)
+  } finally {
+    console.warn = realWarn
+  }
+})

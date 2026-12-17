@@ -1163,11 +1163,13 @@ export function apply(ctx, config) {
   /** Once per session per process: rebuild the live list from the durable log. */
   function reconcileFromLog(sid) {
     if (!sid || reconciled.has(sid)) return
-    reconciled.add(sid)
     try {
       const session = agents.get(sid)?.session
-      if (!session) { reconciled.delete(sid); return }
+      if (!session) return
       const found = lastTodoWriteFromLog(session)
+      // undefined = the log was scanned successfully and has no todo/write (done);
+      // null = unreadable / malformed (retry on the next GET instead of giving up).
+      if (found === undefined) { reconciled.add(sid); return }
       if (!found) return
       const mark = clearedLogs.get(sid)
       if (mark) {
@@ -1179,8 +1181,9 @@ export function apply(ctx, config) {
       const current = Array.isArray(todoState.get(sid)?.todos) ? todoState.get(sid).todos : null
       /* node:coverage ignore next */ // unreachable defensive guard: list is always an array here
       const sig = (list) => (list || []).map((t) => (t.status || '') + '|' + String(t.content ?? '').trim()).join('\n')
-      if (current && sig(current.filter((t) => !t.auto)) === sig(logged)) return
+      if (current && sig(current.filter((t) => !t.auto)) === sig(logged)) { reconciled.add(sid); return }
       foldTodosInto(sid, logged)
+      reconciled.add(sid)
     } catch (err) {
       // Reconciliation is best-effort (the panel keeps serving the in-memory list), but
       // the cause is logged: a half-restored session right after a host restart must
