@@ -1271,6 +1271,24 @@ test('[v1.8.2] a second ✨ on a prompt that was never sent replaces the first p
   assert.equal(g.planId, first.json.rev, 'the same plan, re-rolled: its identity is kept')
 })
 
+test('[B1] non-user events interleaved between two ✨ do not make an unsent plan look sent', async () => {
+  const log = []
+  const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })
+  h.addAgent('s1')
+  const first = await enhance(h, 'do items 1 to 4')
+  // Session-feed events that are not direct user prompts (and have no source.kind).
+  log.push(
+    { type: 'todo/write', data: { todos: [T('Model task')] } },
+    { type: 'tool/call', data: { callId: 'c1', name: 'read' } },
+    { type: 'turn/start', data: { turn: 2 } },
+  )
+  const second = await enhance(h, first.json.enhanced)
+  assert.equal(second.status, 200)
+  const g = (await h.get('s1')).json
+  assert.equal(g.planId, first.json.rev, 'the unsent plan is still re-rolled')
+  assert.deepEqual(contents(g.tasks), ['Recover the four pending items', 'Present the per-item plan'], 'not merged with the superseded plan')
+})
+
 test('[v1.8.2] once the enhanced prompt is sent, the next ✨ merges into the plan in play', async () => {
   const log = []
   const h = harness({ sessions: { s1: { snapshotEvents: () => log } }, stream: plans(PLAN, REPLAN) })

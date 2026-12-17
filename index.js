@@ -1143,7 +1143,12 @@ export function apply(ctx, config) {
     try {
       if (typeof session?.snapshotEvents !== 'function') return null
       let count = 0
-      for (const e of session.snapshotEvents()) if (isDirectUserMessage(e?.data)) count++
+      for (const e of session.snapshotEvents()) {
+        // `isDirectUserMessage` only classifies the payload; it does not filter the
+        // event kind. todo/write, tool/call, turn/start and system/message carry no
+        // source.kind and would otherwise be counted as prompts the user sent.
+        if (e?.type === 'user/message' && isDirectUserMessage(e.data)) count++
+      }
       return count
     } catch (err) {
       console.warn('[enhance-prompt] direct prompt count read failed:', err?.message || String(err))
