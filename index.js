@@ -20,7 +20,7 @@
  *   maxContextMessages: number     (default: 10)
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -543,13 +543,23 @@ export function apply(ctx, config) {
    */
   function noteClearedLog(sid) {
     let watermark = null
+    let digest = null
     try {
       const session = agents.get(sid)?.session
-      if (typeof session?.snapshotEvents === 'function') watermark = session.snapshotEvents().length
+      if (typeof session?.snapshotEvents === 'function') {
+        const events = session.snapshotEvents()
+        watermark = events.length
+        // A SHA-256 of the exact prefix the watermark covers: if the host ever
+        // compacts or rewrites the log, the index alone no longer identifies the
+        // wiped list. Reconciliation then fails closed (see reconcileFromLog).
+        digest = logPrefixDigest(events, watermark)
+      }
     } catch (err) {
+      watermark = null
+      digest = null
       console.warn('[enhance-prompt] clear watermark read failed:', err?.message || String(err))
     }
-    clearedLogs.set(sid, { at: Date.now(), watermark })
+    clearedLogs.set(sid, { at: Date.now(), watermark, digest })
   }
   /** Drop a consumed watermark; `forget` keeps the shared file from re-importing the old mark. */
   function consumeClearedLog(sid) {
@@ -1137,7 +1147,7 @@ export function apply(ctx, config) {
       for (let i = events.length - 1; i >= 0; i--) {
         const e = events[i]
         if (e && e.type === 'todo/write') {
-          return Array.isArray(e.data?.todos) ? { todos: e.data.todos, index: i } : null
+          return Array.isArray(e.data?.todos) ? { todos: e.data.todos, index: i, events } : null
         }
       }
       return undefined // scanned the whole log: no todo/write
@@ -1184,8 +1194,16 @@ export function apply(ctx, config) {
       if (!found) return
       const mark = clearedLogs.get(sid)
       if (mark) {
+        // A null watermark (unreadable log at clear time) fails closed.
+        if (!Number.isFinite(mark.watermark)) return
+        // The prefix must still be byte-for-byte the one the watermark covered:
+        // a compacted/rewritten log invalidates the index, so do not guess.
+        if (logPrefixDigest(found.events, mark.watermark) !== mark.digest) {
+          console.warn('[enhance-prompt] clear watermark invalidated by a rewritten session log for ' + sid)
+          return
+        }
         // Log entries older than the clear's watermark belong to the wiped list.
-        if (!Number.isFinite(mark.watermark) || found.index < mark.watermark) return
+        if (found.index < mark.watermark) return
         consumeClearedLog(sid)
       }
       const logged = found.todos
@@ -2022,6 +2040,11 @@ export function apply(ctx, config) {
 /** Normalize task content for dedup/matching. */
 function normContent(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9À-￿]+/g, ' ').trim()
+}
+
+/** Stable fingerprint of the first `count` session-log events (clear-watermark guard). */
+function logPrefixDigest(events, count) {
+  return createHash('sha256').update(JSON.stringify(events.slice(0, count))).digest('hex')
 }
 
 /**

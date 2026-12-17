@@ -1454,6 +1454,49 @@ test('[B6] swallowed bookkeeping failures leave an actionable console.warn', asy
   }
 })
 
+test('[B3-multiprocess] overlapping writers on one profile keep the clear mark and discard stale state', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-mp-clear-'))
+  const writerA = harness({ profile: dir })
+  writerA.addAgent('s1')
+  todoWrite(writerA, 's1', [T('Old', 'in_progress')])   // flushes immediately
+  const writerB = harness({ profile: dir })              // loads the same file with s1
+  writerB.addAgent('s1'); writerB.addAgent('s2')
+  await writerA.http('DELETE', '/plugin/enhance-prompt?session=s1') // mark pending in the 500ms debounce
+  todoWrite(writerB, 's2', [T('B task')])                // second writer saves immediately, still holding stale s1
+  await sleep(650)                                        // writerA's debounced save now merges over writerB's file
+  const merged = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.ok(merged.clearedLogs.some(([sid]) => sid === 's1'), 'the mark from writerA survives writerB save')
+  assert.equal(merged.todoState.some(([sid]) => sid === 's1'), false, 'writerA did not re-import the stale state from disk')
+  writerA.dispose(); writerB.dispose()
+  const reader = harness({ profile: dir })
+  reader.addAgent('s1'); reader.addAgent('s2')
+  assert.equal((await reader.get('s1')).json.planId, null, 'restart drops the stale state covered by the mark')
+  assert.deepEqual((await reader.get('s2')).json.rows.map((r) => r.content), ['B task'])
+  reader.dispose()
+})
+
+test('[B3-guard] a rewritten session log invalidates the clear watermark (fail closed) and a live write recovers', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('Old', 'in_progress')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  h.dispose()
+  events[0] = { type: 'todo/write', data: { todos: [T('Rewritten', 'in_progress')] } }
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h2.get('root')).json.planId, null, 'a compacted/rewritten log is not trusted')
+    assert.ok(warns.some((w) => w.includes('clear watermark invalidated by a rewritten session log')))
+    todoWrite(h2, 'root', [T('Fresh', 'in_progress')])
+    assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['Fresh'], 'a live write still recovers')
+  } finally {
+    console.warn = realWarn
+  }
+})
+
 test('[C3] an auto plan still in flight at dispose does not write a plan after unload', async () => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
