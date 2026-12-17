@@ -1497,6 +1497,29 @@ test('[B3-guard] a rewritten session log invalidates the clear watermark (fail c
   }
 })
 
+test('[B3-guard] a pre-digest clear mark fails closed with the documented warning and a live write recovers', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-clear-nodigest-'))
+  const now = Date.now()
+  fs.writeFileSync(path.join(dir, 'enhance-prompt-state.json'), JSON.stringify({
+    version: 1, todoState: [], taskPlanPrefs: [], subagentLinks: [], usageStats: [],
+    clearedLogs: [['root', { at: now, watermark: 1 }]], // old mark: no digest
+  }))
+  const events = [{ type: 'todo/write', data: { todos: [T('Old', 'in_progress')] } }]
+  const h = harness({ profile: dir, sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h.get('root')).json.planId, null, 'an old mark without a digest is not trusted')
+    assert.ok(warns.some((w) => w.includes('clear watermark invalidated by a rewritten session log')), 'the documented warning is emitted')
+    todoWrite(h, 'root', [T('Fresh', 'in_progress')])
+    assert.deepEqual((await h.get('root')).json.rows.map((r) => r.content), ['Fresh'], 'a live todo/write still recovers')
+  } finally {
+    console.warn = realWarn
+  }
+})
+
 test('[C3] an auto plan still in flight at dispose does not write a plan after unload', async () => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
