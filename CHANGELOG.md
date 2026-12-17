@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.9.0] - 2026-12-17
 
 ### Added
 - **DSH's own `todo_write` card is hidden while the Task Plan panel is on** — every `todo_write` call made DSH draw a checklist card in the conversation, a second and poorer copy of what the panel shows (no progress, sub-tasks or usage), and neither DSH's todo tool nor its tool UI has an option to hide it. The plugin now shadows it: `tool.call.toolview` is a keyed slot where entries for the same key coexist by `priority` and the lowest live one renders, so a view registered under the shipped one (`priority: -1`) replaces it, and dropping the registration puts DSH's card back — the card follows the Task Plan toggle at once, with no reload. It is hidden only while the panel can replace it: the new option `hideNativeTodoCard: false` keeps the card, and `panel: off` keeps it too. The option reaches the Client with the plugin row config and, as a safety net, on every GET answer (`hideNativeTodoCard`, next to `panel`). Should another plugin already shadow `todo_write` at the same priority, the slots service refuses the registration naming the occupant: the plugin warns once on the console and leaves the native card alone (BR-159)

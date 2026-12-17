@@ -104,6 +104,7 @@ Two halves, per the DSH bundle model:
 - **v1.8.0 Task Plan tracking in any preset** — done (plugin-provided `todo_write` shim, plan delivered by inbox under a complete persona)
 - **v1.8.1 Shim deployment fixes** — done (bundle-first peer resolution, preset-scope `shimOnly` instance, `ctx.inject` boot timing, mount diagnostics)
 - **v1.8.2 Unsent-plan supersede** — done (a ✨ repeated before sending re-rolls the previous plan instead of stacking a second one)
+- **v1.9.0 Native `todo_write` card hidden** — done (while the Task Plan is on, DSH's own checklist card is shadowed through the keyed slot `tool.call.toolview` at `priority: -1`; `hideNativeTodoCard: false` and `panel: off` keep it)
 
 > **Full details:** `.agents/reference/state/completed-features.md`
 
