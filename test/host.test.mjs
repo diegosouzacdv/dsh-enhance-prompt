@@ -378,6 +378,21 @@ test('usage chunk is captured, returned and accumulated per session', async () =
   assert.deepEqual([u.calls, u.unreported, u.inputTokens], [1, 1, 0])
 })
 
+test('[B2] an empty model response still counts the spent call (reported usage or unreported)', async () => {
+  const h = harness({ stream: () => (async function* () { yield { type: 'usage', usage: { inputTokens: 7, outputTokens: 0 } }; yield { type: 'finish', reason: { kind: 'stop' } } })() })
+  h.addAgent('s1')
+  const r = await h.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })
+  assert.equal(r.status, 500)
+  assert.equal(r.json.error, 'The model returned an empty response.')
+  const u = (await h.get('s1')).json.usage
+  assert.deepEqual([u.calls, u.inputTokens, u.unreported], [1, 7, 0], 'the call that produced no text was still billed')
+  const h2 = harness({ stream: () => (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })() })
+  h2.addAgent('s1')
+  assert.equal((await h2.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 's1' })).status, 500)
+  const u2 = (await h2.get('s1')).json.usage
+  assert.deepEqual([u2.calls, u2.unreported], [1, 1], 'no usage chunk: counted as unreported')
+})
+
 test('client cancel (response closed) aborts the LLM call and frees the session', async () => {
   let sawAbort = false
   let started

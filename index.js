@@ -1650,6 +1650,9 @@ export function apply(ctx, config) {
 
       const raw = enhanced.trim()
       if (!raw && !planOnly) {
+        // The provider may have billed the call even though no text came back
+        // (content filter, refusal, malformed stream): count it before failing.
+        addUsage(sid, usage, kind)
         throw new Error('The model returned an empty response.')
       }
 
