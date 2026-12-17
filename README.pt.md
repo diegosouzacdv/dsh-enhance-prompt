@@ -93,7 +93,7 @@ modelo chama todo_write ──> evento tool/call (espelho instantâneo)
 | Auto-plano (qualquer mensagem direta, toggle ligado) | Mesmo merge do aprimoramento manual, em background; cooldown de 5 s por sessão. Geração sem tasks é grátis: não registra usage nem consome cooldown/teto |
 | Modelo limpa a lista (`todo_write` com `[]`) | O painel se esconde e as tasks planejadas são descartadas |
 | Subagente inicia | A lista dele é ligada sob a task ativa do pai (mantida ao retomar) |
-| ⌫ Limpar (com confirmação) | Apaga o plano da sessão **e** tenta parar o agente (best-effort) |
+| ⌫ Limpar (com confirmação) | Apaga o plano da sessão **e** tenta parar o agente (best-effort); a limpeza é durável — um restart mantém o plano apagado até o modelo escrever uma lista nova |
 
 ### Persistência
 
@@ -102,8 +102,9 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 - Escrita **atômica** (arquivo tmp por processo + rename); o `todo/write` do modelo e todo plano armazenado são gravados **na hora**, então um kill forçado nunca os perde. As demais mudanças (contadores de uso, preferências do toggle) usam debounce de 500 ms e são gravadas no unload do plugin
 - O diretório do profile é criado se não existir; várias instâncias (até em processos separados) no mesmo profile **mesclam** ao salvar sob um arquivo de trava (`enhance-prompt-state.json.lock`; trava abandonada é assumida após 5 s): vence a entrada mais nova e ids apagados de propósito não voltam
 - Schema versionado (`version: 1`); arquivo ilegível/corrompido começa limpo em vez de quebrar
+- **Clear durável** (`clearedLogs`): o DELETE grava um watermark por sessão = tamanho do log da sessão no momento da limpeza. Depois de um restart, o primeiro GET ignora entradas `todo/write` abaixo desse watermark; uma escrita mais nova (ou qualquer `todo/write` ao vivo) o consome. Se o log não pôde ser lido na limpeza, o watermark falha fechado
 - Retenção de 7 dias (aplicada ao carregar o arquivo), limitado às 200 sessões-raiz mais recentes (sessões de subagentes saem junto com a raiz)
-- Guarda planos, status ao vivo e a preferência do toggle por sessão; o cooldown do auto-plano fica só em memória
+- Guarda planos, status ao vivo, watermarks de Clear e a preferência do toggle por sessão; o cooldown do auto-plano fica só em memória
 - Feche o app, reabra — suas tasks voltam exatamente de onde pararam
 
 ---

@@ -727,6 +727,86 @@ test('⌫ clear is not resurrected from the session log on the next poll', async
   assert.deepEqual((await h.get('root')).json.rows.map((r) => r.content), ['New work'])
 })
 
+test('⌫ clear is durable: a restart does not resurrect the old log (root and subagent)', async () => {
+  const rootEvents = [{ type: 'todo/write', data: { todos: [T('From log', 'in_progress')] } }]
+  const kidEvents = [{ type: 'todo/write', data: { todos: [T('Kid from log', 'pending')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => rootEvents }, kid: { snapshotEvents: () => kidEvents } } })
+  h.addAgent('root'); h.addAgent('kid')
+  h.emit('subagent/start', { id: 'kid', parentSessionId: 'root' })
+  todoWrite(h, 'root', [T('From log', 'in_progress')])
+  todoWrite(h, 'kid', [T('Kid from log', 'pending')])
+  assert.equal((await h.get('root')).json.rows.length, 2)
+  const del = await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  assert.equal(del.status, 200)
+  h.dispose()
+  const saved = JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.deepEqual(saved.clearedLogs.map(([sid]) => sid).sort(), ['kid', 'root'], 'the watermark is persisted for the root and its subagents')
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => rootEvents }, kid: { snapshotEvents: () => kidEvents } } })
+  h2.addAgent('root'); h2.addAgent('kid')
+  assert.equal((await h2.get('root')).json.planId, null, 'root stays cleared after the restart')
+  assert.equal((await h2.get('kid')).json.planId, null, 'the subagent cleared with its root stays cleared too')
+})
+
+test('a todo/write logged after a clear is accepted after a restart (watermark boundary)', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('Before clear', 'in_progress')] } }]
+  const h = harness({ sessions: { root: { snapshotEvents: () => events } } })
+  h.addAgent('root')
+  await h.http('DELETE', '/plugin/enhance-prompt?session=root')
+  events.push({ type: 'todo/write', data: { todos: [T('After clear', 'in_progress')] } })
+  h.dispose()
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['After clear'])
+  const saved = JSON.parse(fs.readFileSync(path.join(h2.profileDir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.equal(saved.clearedLogs.some(([sid]) => sid === 'root'), false, 'the watermark is consumed by the newer write')
+})
+
+test('clear persists even when snapshotEvents throws; a null watermark fails closed after a restart', async () => {
+  const events = [{ type: 'todo/write', data: { todos: [T('From log', 'in_progress')] } }]
+  let reads = 0
+  const session = { snapshotEvents: () => { reads++; if (reads === 1) throw new Error('cold log'); return events } }
+  const h = harness({ sessions: { root: session } })
+  h.addAgent('root')
+  const warns = []
+  const realWarn = console.warn
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    assert.equal((await h.http('DELETE', '/plugin/enhance-prompt?session=root')).status, 200)
+  } finally {
+    console.warn = realWarn
+  }
+  assert.ok(warns.some((w) => w.includes('clear watermark read failed')), 'the unreadable watermark is logged')
+  h.dispose()
+  const h2 = harness({ profile: h.profileDir, sessions: { root: { snapshotEvents: () => events } } })
+  h2.addAgent('root')
+  assert.equal((await h2.get('root')).json.planId, null, 'a missing watermark blocks the stale log')
+  todoWrite(h2, 'root', [T('New work', 'in_progress')])
+  assert.deepEqual((await h2.get('root')).json.rows.map((r) => r.content), ['New work'], 'a live write still clears the tombstone')
+})
+
+test('loadState drops a stale todoState covered by a clear watermark, but keeps a newer state', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-clear-load-'))
+  const now = Date.now()
+  const entry = (content, updatedAt) => ({ planId: 1, rev: 1, mode: 'deep', tasks: [], todos: [T(content)], source: 'live', updatedAt })
+  fs.writeFileSync(path.join(dir, 'enhance-prompt-state.json'), JSON.stringify({
+    version: 1,
+    todoState: [['stale', entry('Stale', now - 50)], ['fresh', entry('Fresh', now + 50)]],
+    clearedLogs: [
+      ['stale', { at: now, watermark: 0 }], ['fresh', { at: now, watermark: 0 }],
+      ['bad', { watermark: 3 }], ['old', { at: now - 8 * 24 * 3600 * 1000, watermark: 0 }],
+      ['nullish', null], ['str', 'x'],
+    ],
+    taskPlanPrefs: [], subagentLinks: [], usageStats: [],
+  }))
+  const h = harness({ profile: dir })
+  h.addAgent('stale'); h.addAgent('fresh')
+  assert.deepEqual((await h.get('stale')).json.rows, [], 'a state older than its clear is ignored on load')
+  assert.deepEqual((await h.get('fresh')).json.rows.map((r) => r.content), ['Fresh'], 'a state newer than its clear is kept')
+  h.dispose()
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'enhance-prompt-state.json'), 'utf8'))
+  assert.deepEqual(saved.clearedLogs.map(([sid]) => sid).sort(), ['fresh', 'stale'], 'invalid/expired marks are dropped on save')
+})
+
 test('a plan appended after the first plan finished still reaches the model (dueTasks)', async () => {
   const PLAN2 = '<task_list>{"tasks":[{"id":"T1","content":"Add pagination to the list","weight":2,"dependsOn":[]},{"id":"T2","content":"Document the new endpoint","weight":1,"dependsOn":["T1"]}]}</task_list>'
   let n = 0

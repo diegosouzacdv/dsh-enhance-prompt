@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **A ⌫ Clear now stays cleared after a restart** — the session log still held the old `todo/write` snapshots, so the first GET of a fresh host re-imported the deleted plan. DELETE now persists a per-session watermark (`clearedLogs`) for the root and its subagents; reconciliation ignores log entries below it and consumes it on a newer write. A missing watermark (log unreadable at clear time) fails closed, and a stale `todoState` covered by the mark is dropped on load.
+
 ## [1.9.0] - 2026-12-17
 
 ### Added

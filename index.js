@@ -505,6 +505,11 @@ export function apply(ctx, config) {
   // tool/call bookkeeping so a failing tool/result can name the tool.
   const callNames = new Map()
   const reconciled = new Set()
+  // Durable "Clear" watermarks: sessionId -> { at, watermark }. The session log keeps
+  // the old todo/write snapshots, so reconciliation ignores entries below the log
+  // length recorded at the wipe and accepts a newer write (index >= watermark).
+  // A null watermark (log unreadable at clear time) fails closed.
+  const clearedLogs = new Map()
 
   // Cost bookkeeping and concurrency guards.
   // usageStats: sessionId -> { calls, autoCalls, unreported, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, last, updatedAt }
@@ -523,6 +528,25 @@ export function apply(ctx, config) {
   function forget(id) {
     forgotten.add(id)
     if (forgotten.size > MAX_PREFS) forgotten.delete(forgotten.keys().next().value)
+  }
+  /**
+   * Record the durable Clear watermark for one session: how many events its log
+   * held at the wipe. `null` when the log cannot be read: reconciliation then
+   * fails closed until a live todo/write arrives.
+   */
+  function noteClearedLog(sid) {
+    let watermark = null
+    try {
+      const session = agents.get(sid)?.session
+      if (typeof session?.snapshotEvents === 'function') watermark = session.snapshotEvents().length
+    } catch (err) {
+      console.warn('[enhance-prompt] clear watermark read failed:', err?.message || String(err))
+    }
+    clearedLogs.set(sid, { at: Date.now(), watermark })
+  }
+  /** Drop a consumed watermark; `forget` keeps the shared file from re-importing the old mark. */
+  function consumeClearedLog(sid) {
+    if (clearedLogs.delete(sid)) forget(sid)
   }
   /** The state file as another instance of this plugin (same profile) last wrote it, or null. */
   function readDiskState() {
@@ -591,6 +615,7 @@ export function apply(ctx, config) {
           version: STATE_VERSION,
           savedAt: Date.now(),
           todoState: mergeWithDisk(todoState, disk?.todoState, (v) => v.updatedAt || 0, cutoff),
+          clearedLogs: mergeWithDisk(clearedLogs, disk?.clearedLogs, (v) => v.at || 0, cutoff),
           taskPlanPrefs: [...prefs.entries()],
           subagentLinks: mergeWithDisk(subagentLinks, disk?.subagentLinks, (v) => v.createdAt || 0, cutoff),
           usageStats: mergeWithDisk(usageStats, disk?.usageStats, (v) => v.updatedAt || 0, cutoff),
@@ -623,8 +648,15 @@ export function apply(ctx, config) {
       const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
       if (!data || data.version !== STATE_VERSION) return
       const cutoff = Date.now() - RETENTION_MS // keep 7 days
+      for (const [sid, mark] of (data.clearedLogs || [])) {
+        if (mark && typeof mark === 'object' && (mark.at || 0) >= cutoff) clearedLogs.set(sid, mark)
+      }
       for (const [sid, st] of (data.todoState || [])) {
-        if (st && typeof st === 'object' && (st.updatedAt || 0) >= cutoff) todoState.set(sid, st)
+        if (st && typeof st === 'object' && (st.updatedAt || 0) >= cutoff) {
+          const mark = clearedLogs.get(sid)
+          // A stale state written by another instance before this clear must not win.
+          if (!mark || (st.updatedAt || 0) > (mark.at || 0)) todoState.set(sid, st)
+        }
       }
       for (const [sid, v] of (data.taskPlanPrefs || [])) {
         taskPlanPrefs.set(sid, v === true)
@@ -874,6 +906,8 @@ export function apply(ctx, config) {
 
   function foldTodosInto(sid, rawTodos) {
     if (!sid || !Array.isArray(rawTodos)) return
+    // A live write after a Clear supersedes the watermark for this session.
+    consumeClearedLog(sid)
     const prev = todoState.get(sid)
     const planTasks = Array.isArray(prev?.tasks) ? prev.tasks : []
     const prevByKey = new Map()
@@ -1088,7 +1122,7 @@ export function apply(ctx, config) {
       for (let i = events.length - 1; i >= 0; i--) {
         const e = events[i]
         if (e && e.type === 'todo/write') {
-          return Array.isArray(e.data?.todos) ? e.data.todos : null
+          return Array.isArray(e.data?.todos) ? { todos: e.data.todos, index: i } : null
         }
       }
       return undefined // scanned the whole log: no todo/write
@@ -1124,8 +1158,15 @@ export function apply(ctx, config) {
     try {
       const session = agents.get(sid)?.session
       if (!session) { reconciled.delete(sid); return }
-      const logged = lastTodoWriteFromLog(session)
-      if (!Array.isArray(logged)) return
+      const found = lastTodoWriteFromLog(session)
+      if (!found) return
+      const mark = clearedLogs.get(sid)
+      if (mark) {
+        // Log entries older than the clear's watermark belong to the wiped list.
+        if (!Number.isFinite(mark.watermark) || found.index < mark.watermark) return
+        consumeClearedLog(sid)
+      }
+      const logged = found.todos
       const current = Array.isArray(todoState.get(sid)?.todos) ? todoState.get(sid).todos : null
       /* node:coverage ignore next */ // unreachable defensive guard: list is always an array here
       const sig = (list) => (list || []).map((t) => (t.status || '') + '|' + String(t.content ?? '').trim()).join('\n')
@@ -1745,6 +1786,9 @@ export function apply(ctx, config) {
             }
             linksVersion++
             reconciled.add(sid) // never resurrect a cleared list from the session log
+            // Durable clear: the log keeps old todo/write snapshots, so remember the
+            // watermark that reconciliation must ignore after a restart.
+            for (const d of [sid, ...descendants]) noteClearedLog(d)
             saveState()
             // Best-effort: stop the agent (agent.cancel) and its subagents.
             cancelSessionWork(sid, descendants)

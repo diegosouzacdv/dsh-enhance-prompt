@@ -93,7 +93,7 @@ model calls todo_write ──> tool/call event (instant mirror)
 | Auto plan (any direct message, toggle ON) | Same merge as a manual enhance, in the background; 5 s cooldown per session. A generation that produces no tasks is free: no usage is recorded and the cooldown/hourly cap are not consumed |
 | Model clears its list (`todo_write` with `[]`) | The panel hides and the planned tasks are dropped |
 | Subagent starts | Its todo list is linked under the parent's active task (kept on resume) |
-| ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent |
+| ⌫ Clear (with confirmation) | Wipes the session's plan **and** best-effort stops the agent; the clear is durable — a restart keeps it cleared until the model writes a new list |
 
 ### Persistence
 
@@ -102,8 +102,9 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 - **Atomic writes** (per-process tmp file + rename); the model's `todo/write` and every stored plan are flushed **immediately**, so a hard kill never loses them. Other changes (usage counters, toggle preferences) are debounced (500 ms) and flushed on plugin unload
 - The profile directory is created when missing; several instances (even separate processes) on one profile **merge** on save under a lock file (`enhance-prompt-state.json.lock`, stale locks are taken over after 5 s): the newer entry wins and ids cleared on purpose stay gone
 - Versioned schema (`version: 1`); unreadable/corrupt files start fresh instead of crashing
+- **Clear is durable** (`clearedLogs`): DELETE records a per-session watermark = the session log's length at the wipe. After a restart the first GET ignores `todo/write` entries below that watermark; a newer write (or any live `todo/write`) consumes it. If the log was unreadable at clear time the watermark fails closed
 - 7-day retention (applied when the file is loaded), pruned to the 200 most recent top-level sessions (subagent sessions leave with their root)
-- Stores plans, live statuses and the per-session toggle preference; the auto-plan cooldown is in memory only
+- Stores plans, live statuses, clear watermarks and the per-session toggle preference; the auto-plan cooldown is in memory only
 - Close the app, reopen it — your tasks come back exactly where they stopped
 
 ---
