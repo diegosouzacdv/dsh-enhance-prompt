@@ -22,6 +22,22 @@ The plugin market index is at the root of this repository:
    - Keep versions in descending SemVer order (newest first)
 4. Commit and push
 
+### Rules the DSH market enforces on the index (format 1)
+
+The market validates the whole document before listing anything and rejects it on the **first** violated rule
+(DSH docs → *User guide* → *Plugin market* → *Index format reference*). Until v1.8.2 the index shipped
+`metadata.sortKeys.popularity` without `order`, so every read failed with
+`$.metadata.sortKeys.popularity.order must be "asc" or "desc"` and the plugin never appeared in Discover.
+
+- `format` is `1`; `title` is required. A localized text is a string or an object keyed by language that contains `en`.
+- Every `metadata.sortKeys` entry is `{ "title": <localized>, "order": "asc" | "desc" }` — `order` is the initial sort direction.
+- A plugin's `metadata.category`, `metadata.labels` and `metadata.sortKeys` ids must be declared at the root;
+  sort values are finite numbers or `null`; plugin names are unique; `versions` has at least one entry.
+
+`npm test` asserts these rules offline (`market-index.json follows the format-1 rules…`). To run DSH's own
+validator on the file, call `parseMarketIndex(json, url)` from the installed `@deepseek-ai/dsh-plugin-market-index`
+package, with the DSH Electron as Node (`ELECTRON_RUN_AS_NODE=1`); it throws with the JSON path of the offending value.
+
 ## npm Publication
 
 ### Prerequisites

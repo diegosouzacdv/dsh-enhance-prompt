@@ -1222,3 +1222,34 @@ test('[v1.8.2] the decision is read from the durable log: it survives a host res
   await enhance(old, 'do items 1 to 4')
   assert.deepEqual(contents((await old.get('s1')).json.tasks), ['Create the schema', 'Write the routes', 'Recover the four pending items', 'Present the per-item plan'])
 })
+
+test('[v1.8.2] market-index.json follows the format-1 rules the DSH market validates before listing anything', () => {
+  // Mirrors the "Index format reference" of dsh-plugin-market-index (format 1): the market
+  // rejects the whole index on the first violated rule, so every rule is asserted here offline.
+  const index = JSON.parse(fs.readFileSync(new URL('../market-index.json', import.meta.url), 'utf8'))
+  const localized = (v) => typeof v === 'string' || (!!v && typeof v === 'object' && typeof v.en === 'string')
+  assert.equal(index.format, 1, 'format is 1')
+  assert.ok(localized(index.title), 'index title is a LocalizedText')
+  const root = index.metadata || {}
+  for (const [id, def] of Object.entries(root.sortKeys || {})) {
+    assert.ok(localized(def.title), 'sort key ' + id + ' has a LocalizedText title')
+    assert.ok(def.order === 'asc' || def.order === 'desc', 'sort key ' + id + ' declares its initial direction (asc | desc)')
+  }
+  const names = new Set()
+  for (const p of index.plugins) {
+    assert.ok(typeof p.name === 'string' && !names.has(p.name), 'plugin name is a unique npm package name')
+    names.add(p.name)
+    if (p.title !== undefined) assert.ok(localized(p.title), p.name + ': title is a LocalizedText')
+    if (p.description !== undefined) assert.ok(localized(p.description), p.name + ': description is a LocalizedText')
+    if (p.homepage !== undefined) assert.ok(/^https?:\/\//.test(p.homepage), p.name + ': homepage is an absolute http(s) URL')
+    if (p.repository !== undefined) assert.equal(typeof p.repository.url, 'string', p.name + ': repository.url is a string')
+    assert.ok(Array.isArray(p.versions) && p.versions.length >= 1, p.name + ': at least one version')
+    const m = p.metadata || {}
+    if (m.category !== undefined) assert.ok(root.categories && root.categories[m.category], p.name + ': category is declared')
+    for (const l of m.labels || []) assert.ok(root.labels && root.labels[l], p.name + ': label ' + l + ' is declared')
+    for (const [k, v] of Object.entries(m.sortKeys || {})) {
+      assert.ok(root.sortKeys && root.sortKeys[k], p.name + ': sort key ' + k + ' is declared')
+      assert.ok(v === null || (typeof v === 'number' && Number.isFinite(v)), p.name + ': sort value of ' + k + ' is finite or null')
+    }
+  }
+})

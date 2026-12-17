@@ -12,7 +12,7 @@
       "task-management": { "title": { "en": "Task Management", "pt": "Gestão de Tarefas" } }
     },
     "sortKeys": {
-      "popularity": { "title": { "en": "Popularity", "pt": "Popularidade" } }
+      "popularity": { "title": { "en": "Popularity", "pt": "Popularidade" }, "order": "desc" }
     }
   },
   "plugins": [

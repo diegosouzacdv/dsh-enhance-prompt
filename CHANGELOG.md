@@ -9,13 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A ✨ repeated before sending no longer stacks a second plan** — clicking ✨ twice (or enhancing the same draft again) stored a second plan beside the first: the merge dedupes by exact content, so the model's re-phrased tasks never collided and the first plan's tasks stayed pending forever, although the model had only been told about the second list. A manual enhance now **supersedes** the tasks added by the manual enhance before it in the same session as long as no prompt was sent in between (counted from the durable session log; injected messages do not count). The plan keeps its id (same plan, re-rolled), the model's own todos and earlier plans stay, and once the enhanced prompt is sent the documented merge applies as before. Without `session.snapshotEvents()` or with an unreadable log the behavior is the plain merge, with the cause logged
+- **`market-index.json` is accepted by the DSH Plugin Market again** — the market validates the whole document before listing anything, and the index shipped `metadata.sortKeys.popularity` without the required direction, so every read failed with `$.metadata.sortKeys.popularity.order must be "asc" or "desc"` and the plugin never showed up in Discover. The key now declares `"order": "desc"`; the file was re-validated with the installed DSH validator (`parseMarketIndex`), and `npm test` asserts the format-1 rules offline so it cannot regress silently
 
 ### Docs
 - README (en/pt) and DETAIL: the new merge-semantics row; TECHNICAL: the supersede rule, the `lastManual` state field and a new pitfall
 - README (en/pt), TECHNICAL and the package `cordis.patch.yml`: why the `shimOnly` preset row stays a manual profile step — a patch entry with an `id` replaces the row's whole `config`, so a bundle cannot append to a shipped preset without freezing its plugin list
+- PUBLISHING: the format-1 rules the market enforces on `market-index.json` and how to run DSH's own validator
 
 ### Tests
-- 6 new tests — 5 host scenarios (second ✨ without sending replaces the plan, a sent prompt keeps the merge, injected messages do not count as sending, only the unsent plan is dropped, the decision survives a host restart and degrades to merge without a log) and 1 coverage test (unreadable log keeps the merge and warns). `npm test` now runs 1085 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
+- 7 new tests — 5 host scenarios (second ✨ without sending replaces the plan, a sent prompt keeps the merge, injected messages do not count as sending, only the unsent plan is dropped, the decision survives a host restart and degrades to merge without a log), 1 coverage test (unreadable log keeps the merge and warns) and 1 host test that checks `market-index.json` against the format-1 rules. `npm test` now runs 1086 tests; `npm run coverage` keeps **100% lines/branches/functions** for `index.js` and `client.js`
 
 ## [1.8.1] - 2026-12-16
 
