@@ -1234,9 +1234,13 @@ test('[v1.8.0] loadDshTools tolerates a missing peer and malformed exports', asy
 test('[v1.8.1] bundleToolSpecifiers points into the running desktop app bundle', async () => {
   const { bundleToolSpecifiers } = await import('../index.js')
   const { fileURLToPath } = await import('node:url')
-  const spec = bundleToolSpecifiers('C:\\Apps\\DSH\\DeepSeek Harness.exe')
-  assert.equal(fileURLToPath(spec.index), 'C:\\Apps\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-tools\\lib\\index.js')
-  assert.equal(fileURLToPath(spec.pipeline), 'C:\\Apps\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-tools\\lib\\pipeline.js')
+  // The path module follows the host OS (path.win32 on Windows, POSIX elsewhere), so
+  // derive both the input and the expectation from the current platform's separator.
+  const exe = process.platform === 'win32' ? 'C:\\Apps\\DSH\\DeepSeek Harness.exe' : '/opt/DSH/DeepSeek Harness.exe'
+  const spec = bundleToolSpecifiers(exe)
+  const lib = path.join(path.dirname(exe), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib')
+  assert.equal(fileURLToPath(spec.index), path.join(lib, 'index.js'))
+  assert.equal(fileURLToPath(spec.pipeline), path.join(lib, 'pipeline.js'))
 })
 
 test('[v1.8.1] loadDshTools tries the app bundle first and records the bundle source', async () => {
