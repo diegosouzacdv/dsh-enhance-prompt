@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots'],
-      apply(ctx) {
+      apply(ctx, config) {
         // ---------- Shared helpers ----------
         function resolveSessionId(props) {
           var sessionId = (props && props.sessionId)
@@ -83,6 +83,54 @@ window.__ModuleLoader__.load({
         function setTaskPlanEnabled(v) {
           try { localStorage.setItem(TASKPLAN_KEY, v ? '1' : '0'); } catch (e) { /* ignore */ }
           try { window.dispatchEvent(new CustomEvent(TASKPLAN_EVENT)); } catch (e) { /* ignore */ }
+        }
+
+        // ---------- DSH's own todo_write card (slot `tool.call.toolview`, key `todo_write`) ----------
+        // BR-159: DSH draws a checklist card for every todo_write call. While the Task Plan panel
+        // is on, that card is a second, poorer copy of the plan, so the plugin shadows it.
+        // `tool.call.toolview` is a keyed slot: entries for the same key coexist by `priority`
+        // (ascending, shipped views sit at 0) and the lowest live one renders, so a view
+        // registered under the shipped entry replaces it — and dropping the registration puts
+        // DSH's view back at once, without an F5. Same key + same priority as another plugin
+        // throws naming the occupant: then the native card simply stays.
+        // Options come from the plugin row (`hideNativeTodoCard: false` keeps the card; `panel:
+        // 'off'` keeps it too, there being no panel to replace it with). The loader hands the
+        // row config to apply(); the Host also repeats both on every GET answer in case the
+        // synced config did not reach the Client.
+        var hideNativeTodoCard = !(config && config.hideNativeTodoCard === false);
+        var panelOff = !!(config && config.panel === 'off');
+        var todoViewOn = false; // the shadow is registered (or its registration was refused)
+        var disposeTodoView = null;
+        function HiddenTodoRow() { return null; }
+        function shouldShadowTodoCard() {
+          return hideNativeTodoCard && !panelOff && isTaskPlanEnabled();
+        }
+        function syncTodoCardShadow() {
+          var shadow = shouldShadowTodoCard();
+          if (shadow === todoViewOn) return;
+          todoViewOn = shadow;
+          if (shadow) {
+            disposeTodoView = ctx.slots.inject('tool.call.toolview', function() {
+              try {
+                return ctx.slots.register({ name: 'tool.call.toolview', key: 'todo_write', priority: -1 }, HiddenTodoRow);
+              } catch (e) {
+                // Nothing to dispose: the registration never happened.
+                console.warn('[enhance-prompt] could not shadow the native todo_write card: ' + (e && e.message ? e.message : String(e)));
+              }
+            });
+          } else {
+            if (typeof disposeTodoView === 'function') disposeTodoView();
+            disposeTodoView = null;
+          }
+        }
+        function noteHostOptions(data) {
+          if (!data || typeof data !== 'object') return;
+          var nextHide = data.hideNativeTodoCard === undefined ? hideNativeTodoCard : data.hideNativeTodoCard !== false;
+          var nextPanelOff = data.panel === undefined ? panelOff : data.panel === 'off';
+          if (nextHide === hideNativeTodoCard && nextPanelOff === panelOff) return;
+          hideNativeTodoCard = nextHide;
+          panelOff = nextPanelOff;
+          syncTodoCardShadow();
         }
 
         // Tell the Host this session's Task Plan preference (drives auto plans).
@@ -285,6 +333,8 @@ window.__ModuleLoader__.load({
                   if (stopped || t === null) return;
                   try {
                     var data = JSON.parse(t);
+                    // Options ride on full and unchanged answers alike; read them before the cut.
+                    noteHostOptions(data);
                     if (!data || data.unchanged) return;
                     // BR-156: present and valid served ui overrides the embedded strings.
                     var dict = data.ui ? data.ui[localeId()] : null;
@@ -1206,7 +1256,15 @@ window.__ModuleLoader__.load({
           }, TaskPanel);
         });
 
+        // The card shadow follows the Task Plan toggle for as long as the plugin is alive.
+        syncTodoCardShadow();
+        window.addEventListener(TASKPLAN_EVENT, syncTodoCardShadow);
+
         return function() {
+          window.removeEventListener(TASKPLAN_EVENT, syncTodoCardShadow);
+          todoViewOn = false;
+          if (typeof disposeTodoView === 'function') disposeTodoView();
+          disposeTodoView = null;
           if (typeof dispose === 'function') dispose();
           if (typeof disposeDock === 'function') disposeDock();
         };
