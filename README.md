@@ -157,7 +157,7 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 ## Installation
 
-Requires DeepSeek Harness `^0.3.0-rc.3` and Node.js `>=20.3` (declared in `engines`).
+Requires DeepSeek Harness `>=0.3.0-rc.3` and Node.js `>=20.3` (declared in `engines`).
 
 ### Option 1: Plugin Market (Discover tab)
 
@@ -242,7 +242,7 @@ All routes live under `/plugin/enhance-prompt`:
 
 Errors on `POST`: `415` wrong content type, `413` body over 100 KB, `400` invalid JSON/empty text or missing/invalid `sessionId`, `404` unknown `sessionId` while other sessions live, `409` no live session at all, `500` any enhancement failure (including rate limiting and LLM timeout, reported in `error`). `PATCH` returns `400` on invalid JSON. Other methods get `405`.
 
-Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` requires an explicit live `sessionId`; it never uses another (or the most recent) agent's session.
+Security and limits: 100 KB body cap, **one manual enhancement per 3 s (global, not per session)**, 120 s LLM timeout (also on `/enhance`), 10,000-char input cap, **owner-only** (`403` for any other principal), explicit `auth: 'required'` host route admission, no CORS headers (same-origin route). A client cancel aborts the LLM call, and a session runs one manual enhancement at a time. `POST` requires an explicit live `sessionId`; it never uses another (or the most recent) agent's session.
 
 ---
 

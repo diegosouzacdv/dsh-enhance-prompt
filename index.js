@@ -1803,17 +1803,19 @@ export function apply(ctx, config) {
   // --- Register a web route for the client button ---
   let disposeRoute = () => {}
   try {
-    disposeRoute = webServer.register({
-      kind: 'exact',
-      path: '/plugin/enhance-prompt',
-      handler: async (req, res, peer) => {
-        try {
-          // Same-origin GUI route (route `auth` defaults to `required`): no CORS headers.
-          // Owner-only: an authenticated Peer with any other principal kind is refused (fail closed).
-          if (peer && peer.principal?.kind !== 'owner') {
-            res.writeHead(403, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: 'Forbidden' }))
-            return
+        disposeRoute = webServer.register({
+          kind: 'exact',
+          path: '/plugin/enhance-prompt',
+          auth: 'required',
+          handler: async (req, res, peer) => {
+            try {
+              // Same-origin GUI route with explicit host route admission (`auth: 'required'`):
+              // no CORS headers. Owner-only: an authenticated Peer with any other principal
+              // kind is refused (fail closed).
+              if (peer && peer.principal?.kind !== 'owner') {
+                res.writeHead(403, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ error: 'Forbidden' }))
+                return
           }
 
           // Preflight (same-origin clients never send it; answered for tooling)

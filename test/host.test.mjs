@@ -55,6 +55,7 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     agentsById.set(id, agent)
     return agent
   }
+  let route = null
   let handler = null
   const defaultStream = (opts) => {
     const text = planText || PLAN
@@ -85,7 +86,7 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     },
     agents: { get: (id) => agentsById.get(id), list: () => [...agentsById.values()] },
     commands: { register: (d) => { commandHandler = d.handler; return () => {} } },
-    webServer: { register: (r) => { handler = r.handler; return () => {} } },
+    webServer: { register: (r) => { route = r; handler = r.handler; return () => {} } },
     workingDirectory: { get: () => '/proj' },
     subagents: { interrupt: (id, auth) => interrupted.push([id, auth]), namesOf: (a) => ({ self: 'name-' + a.id }) },
     systemPrompt: { context: (c) => { contextProvider = c; return () => {} } },
@@ -145,6 +146,7 @@ function harness({ planText, sessions = {}, config = {}, stream, prepareCall, pr
     runCommand: (input, signal) => commandHandler({ agent: agentsById.get('s1'), rawInput: input }, signal),
     hasCommand: () => commandHandler !== null,
     hasRoute: () => handler !== null,
+    route: () => route,
     provide,
   }
 }
@@ -467,8 +469,9 @@ test('/enhance command: caller cancellation stops the call; timeout signal is al
   assert.notEqual(optsSeen.signal, ctl.signal)
 })
 
-test('route is owner-only and sends no CORS headers', async () => {
+test('route is owner-only, explicitly auth-required and sends no CORS headers', async () => {
   const h = harness()
+  assert.equal(h.route().auth, 'required', 'the route declares required host route admission explicitly')
   h.addAgent('s1')
   const ok = await h.get('s1')
   assert.equal(ok.status, 200)
@@ -1386,7 +1389,7 @@ test('[v1.8.2] the decision is read from the durable log: it survives a host res
 
 test('[B5] package.json declares the supported DSH and Node ranges', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.engines.dsh, '^0.3.0-rc.3', 'the range starts at the runtime version verified by cordis_inspect')
+  assert.equal(pkg.engines.dsh, '>=0.3.0-rc.3', 'the audited 0.3.0 line; excludes DSH versions that ignore route auth')
   assert.equal(pkg.engines.node, '>=20.3', 'AbortSignal.any is used by the host')
   assert.equal(pkg.repository.url, 'git+https://github.com/diegosouzacdv/dsh-enhance-prompt.git',
     'the npm-normalized repository URL, so npm publish --dry-run no longer rewrites it ("npm pkg fix")')

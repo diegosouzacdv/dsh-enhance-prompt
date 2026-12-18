@@ -2,6 +2,8 @@
 
 Transforms your brief prompt into a detailed, technically precise prompt using AI before you send it — and turns it into a **live Task Plan** that tracks the model's progress in real time.
 
+Requires DeepSeek Harness `>=0.3.0-rc.3` and Node.js `>=20.3`. The plugin's HTTP route declares explicit `auth: 'required'` host admission and is owner-only: an authenticated non-owner principal gets 403.
+
 ## How to use
 
 1. Type your prompt in the composer as usual
