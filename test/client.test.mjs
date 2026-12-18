@@ -764,7 +764,7 @@ test('button: error paths (invalid JSON, server error, HTTP status, fetch failur
   r = await run(() => new Error('x'), { sessionId: 's' })
 })
 
-test('button: cancel while loading, abort on unmount, disabled while empty and blocked states', async () => {
+test('button: cancel while loading, disabled while empty and blocked states', async () => {
   const e = env(); e.fallbackEditor = editorEl('prompt'); const app = e.mount('enhance-prompt', btnProps())
   let resolve; e.fetchHandler = () => new Promise((r) => { resolve = r })
   enhanceBtn(app.tree).props.onClick(); await settle()
@@ -777,16 +777,98 @@ test('button: cancel while loading, abort on unmount, disabled while empty and b
   const e2 = env(); e2.fallbackEditor = editorEl('p'); const a2 = e2.mount('enhance-prompt', btnProps())
   e2.fetchHandler = () => { const p = Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"x"}') }); a2.root.props.__ctl?.abort(); return p }
   enhanceBtn(a2.tree).props.onClick(); await settle()
-  // unmount while a request is running aborts it
+  // unmount is a session switch (DSH keys the slot by session and remounts): the
+  // in-flight request stays alive for its origin session and is not aborted.
   const e3 = env(); e3.fallbackEditor = editorEl('p'); const a3 = e3.mount('enhance-prompt', btnProps())
   let sig; e3.fetchHandler = (u, o) => { sig = o.signal; return new Promise(() => {}) }
-  enhanceBtn(a3.tree).props.onClick(); await settle(); a3.unmount(); assert.equal(sig.aborted, true)
+  enhanceBtn(a3.tree).props.onClick(); await settle(); a3.unmount(); assert.equal(sig.aborted, false)
   // clicking an empty / blocked button never calls the host
   const e4 = env(); const a4 = e4.mount('enhance-prompt', btnProps()); enhanceBtn(a4.tree).props.onClick(); assert.equal(e4.fetchCalls.filter((c) => c.method === 'POST').length, 0)
   const e5 = env(); e5.fallbackEditor = editorEl('   '); const a5 = e5.mount('enhance-prompt', btnProps()); enhanceBtn(a5.tree).props.onClick(); assert.equal(e5.fetchCalls.filter((c) => c.method === 'POST').length, 0)
   // loading button with no abort controller still clears the spinner (defensive path)
   const e6 = env(); e6.fallbackEditor = editorEl('p'); const a6 = e6.mount('enhance-prompt', btnProps())
   e6.fetchHandler = () => new Promise(() => {}); enhanceBtn(a6.tree).props.onClick(); await settle()
+})
+
+test('button: an enhance in flight is delivered to its origin session after switching away', async () => {
+  const e = env()
+  const stA = { draft: 'draft A', occurrences: [], phase: 'plain' }
+  const stB = { draft: 'draft B', occurrences: [], phase: 'plain' }
+  const actsA = { last: undefined, setDraft(t) { this.last = t }, notify(k, m) { this.notified = [k, m] } }
+  const actsB = { last: undefined, setDraft(t) { this.last = t }, notify(k, m) { this.notified = [k, m] } }
+  const propsA = () => btnProps({ sessionId: 'sA', useInput: inputHook(stA), inputActions: actsA })
+  const propsB = btnProps({ sessionId: 'sB', useInput: inputHook(stB), inputActions: actsB })
+  let resolvePost
+  e.fetchHandler = (u, o) => (o && o.method === 'POST') ? new Promise((r) => { resolvePost = r }) : jsonRes({})
+  const a = e.mount('enhance-prompt', propsA()); await settle()
+  enhanceBtn(a.tree).props.onClick(); await settle()
+  const post = e.fetchCalls.find((c) => c.method === 'POST')
+  assert.equal(enhanceBtn(a.tree).props['aria-label'], 'Cancel enhancement')
+  a.unmount()
+  assert.equal(post.signal.aborted, false, 'a session switch (unmount) must not abort the request')
+  const b = e.mount('enhance-prompt', propsB); await settle()
+  resolvePost({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"enhanced A"}') }); await settle()
+  assert.equal(actsA.last, undefined, 'the result is not applied to a session that is not mounted')
+  assert.equal(actsB.last, undefined, 'nothing leaks into the active session B')
+  b.unmount()
+  const a2 = e.mount('enhance-prompt', propsA()); await settle()
+  assert.equal(actsA.last, 'enhanced A', 'returning to A applies its queued enhanced prompt')
+  assert.equal(actsB.last, undefined)
+  assert.equal(enhanceBtn(a2.tree).props['aria-label'], 'Enhance prompt')
+  a2.unmount()
+})
+
+test('button: returning to the origin session while the enhance is running reattaches it and its late result lands there', async () => {
+  const e = env()
+  const stA = { draft: 'draft A', occurrences: [], phase: 'plain' }
+  const stB = { draft: 'draft B', occurrences: [], phase: 'plain' }
+  const actsA = { last: undefined, setDraft(t) { this.last = t }, notify(k, m) { this.notified = [k, m] } }
+  const actsB = { last: undefined, setDraft(t) { this.last = t }, notify(k, m) { this.notified = [k, m] } }
+  const propsA = () => btnProps({ sessionId: 'sA', useInput: inputHook(stA), inputActions: actsA })
+  const propsB = () => btnProps({ sessionId: 'sB', useInput: inputHook(stB), inputActions: actsB })
+  let resolvePost
+  e.fetchHandler = (u, o) => (o && o.method === 'POST') ? new Promise((r) => { resolvePost = r }) : jsonRes({})
+  const a = e.mount('enhance-prompt', propsA()); await settle()
+  enhanceBtn(a.tree).props.onClick(); await settle()
+  a.unmount()
+  const b = e.mount('enhance-prompt', propsB()); await settle(); b.unmount()
+  const a2 = e.mount('enhance-prompt', propsA()); await settle()
+  assert.equal(enhanceBtn(a2.tree).props['aria-label'], 'Cancel enhancement', 'a running enhance shows its loading state again')
+  // Several more switches: the run stays bound to its own session only.
+  a2.unmount(); const b2 = e.mount('enhance-prompt', propsB()); await settle(); b2.unmount()
+  const a3 = e.mount('enhance-prompt', propsA()); await settle()
+  assert.equal(enhanceBtn(a3.tree).props['aria-label'], 'Cancel enhancement')
+  resolvePost({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"enhanced A"}') }); await settle()
+  assert.equal(actsA.last, 'enhanced A')
+  assert.equal(actsB.last, undefined)
+  assert.equal(enhanceBtn(a3.tree).props['aria-label'], 'Enhance prompt')
+  a3.unmount()
+})
+
+test('button: a queued result asks before replacing a draft edited after returning to its session', async () => {
+  const run = async (confirmAnswer) => {
+    const e = env({ confirmAnswer })
+    const stA = { draft: 'draft A', occurrences: [], phase: 'plain' }
+    const actsA = { last: undefined, setDraft(t) { this.last = t }, notify(k, m) { this.notified = [k, m] } }
+    const propsA = btnProps({ sessionId: 'sA', useInput: inputHook(stA), inputActions: actsA })
+    let resolvePost
+    e.fetchHandler = (u, o) => (o && o.method === 'POST') ? new Promise((r) => { resolvePost = r }) : jsonRes({})
+    const a = e.mount('enhance-prompt', propsA); await settle()
+    enhanceBtn(a.tree).props.onClick(); await settle(); a.unmount()
+    resolvePost({ ok: true, status: 200, text: () => Promise.resolve('{"enhanced":"enhanced A"}') }); await settle()
+    stA.draft = 'my edition'; e.confirms.length = 0
+    const a2 = e.mount('enhance-prompt', propsA); await settle()
+    assert.equal(e.confirms.length, 1)
+    return { e, actsA, a2 }
+  }
+  const declined = await run(false)
+  assert.equal(declined.actsA.last, undefined, 'declining the confirmation keeps the manual edition')
+  // The queue entry is consumed once: a further return does not ask again.
+  declined.a2.unmount()
+  const again = declined.e.mount('enhance-prompt', btnProps({ sessionId: 'sA', useInput: inputHook({ draft: 'my edition', occurrences: [], phase: 'plain' }), inputActions: declined.actsA })); await settle()
+  assert.equal(declined.e.confirms.length, 1)
+  const accepted = await run(true)
+  assert.equal(accepted.actsA.last, 'enhanced A', 'confirming replaces the edited draft')
 })
 
 test('button: hover styles, detail toggle and Task Plan toggle (persisted, reported, resilient)', async () => {
