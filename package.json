@@ -1,6 +1,6 @@
 {
   "name": "@diegosouzacdv/dsh-enhance-prompt",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "type": "module",
   "description": "Enhance your prompt with AI-generated technical detail before sending — plus a live Task Plan with real-time tracking, weighted progress, and task dependencies for DeepSeek Harness",
   "license": "MIT",
@@ -51,7 +51,7 @@
   ],
   "engines": {
     "node": ">=20.3",
-    "dsh": "^0.3.0-rc.3"
+    "dsh": ">=0.3.0-rc.3"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0",

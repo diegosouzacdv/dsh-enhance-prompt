@@ -157,7 +157,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 ## Instalação
 
-Requer DeepSeek Harness `^0.3.0-rc.3` e Node.js `>=20.3` (declarado em `engines`).
+Requer DeepSeek Harness `>=0.3.0-rc.3` e Node.js `>=20.3` (declarado em `engines`).
 
 ### Opção 1: Plugin Market (aba Discover)
 
@@ -242,7 +242,7 @@ Todas as rotas ficam em `/plugin/enhance-prompt`:
 
 Erros no `POST`: `415` content-type errado, `413` body acima de 100 KB, `400` JSON inválido/texto vazio ou `sessionId` ausente/inválido, `404` `sessionId` desconhecido enquanto há outras sessões vivas, `409` se não existe nenhuma sessão viva, `500` qualquer falha do aprimoramento (inclui rate limit e timeout do LLM, informados em `error`). O `PATCH` retorna `400` em JSON inválido. Outros métodos recebem `405`.
 
-Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` exige um `sessionId` vivo e explícito; nunca usa a sessão de outro agente (nem o mais recente).
+Segurança e limites: body de até 100 KB, **um aprimoramento manual a cada 3 s (global, não por sessão)**, timeout de 120 s no LLM (também no `/enhance`), input de até 10.000 caracteres, **somente owner** (`403` para qualquer outro principal), `auth: 'required'` explícito na admissão de rota do host, sem headers CORS (rota de mesma origem). Cancelar no client aborta a chamada ao LLM, e uma sessão roda um aprimoramento manual por vez. O `POST` exige um `sessionId` vivo e explícito; nunca usa a sessão de outro agente (nem o mais recente).
 
 ---
 
