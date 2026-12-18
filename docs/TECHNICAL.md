@@ -2,7 +2,7 @@
 
 > Referência técnica de como o plugin funciona por dentro: arquitetura, fluxos de dados, modelo de estado, APIs do Cordis/DSH utilizadas, decisões de projeto e armadilhas encontradas.
 >
-> Versão documentada: **1.10.2** · auditoria original contra o código do **DeepSeek Harness 44.7.0**; runtime de teste **0.3.0-rc.3**; faixa declarada em `engines.dsh: >=0.3.0` · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
+> Versão documentada: **1.10.2** · auditoria original contra o código do **DeepSeek Harness 44.7.0**; runtime de teste **0.3.0-rc.3**; faixa declarada em `engines.dsh: >=0.3.0-rc.3` · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
 
 ---
 
@@ -204,7 +204,7 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 | `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes, cancela agente + subagentes (best-effort) e grava o watermark durável do Clear (`clearedLogs`) para a raiz e os descendentes |
 | `OPTIONS` | — | 204 | Preflight (mesma origem, sem headers CORS) |
 
-**Segurança da rota**: o handler recebe o `peer` (`PeerScope`) como terceiro parâmetro. O `Principal` base só tem `{ kind: 'owner' }` e é extensível por outros plugins, então qualquer `principal.kind` diferente de `owner` recebe **403**; um `peer` ausente continua passando pela checagem de dono (comportamento intencional coberto pelo TC3) e segue para a validação de método/content-type. O `webServer.register` declara `auth: 'required'` **explicitamente** (não depende do padrão do `dsh-host-webserver`) e `engines.dsh` fica em `>=0.3.0`, excluindo hosts que ignoram `WebRoute.auth`; por ser de mesma origem, o plugin **não envia headers CORS** (o `*` anterior era desnecessário). Uma sessão roda um aprimoramento manual por vez (erro `An enhancement is already running for this session`).
+**Segurança da rota**: o handler recebe o `peer` (`PeerScope`) como terceiro parâmetro. O `Principal` base só tem `{ kind: 'owner' }` e é extensível por outros plugins, então qualquer `principal.kind` diferente de `owner` recebe **403**; um `peer` ausente continua passando pela checagem de dono (comportamento intencional coberto pelo TC3) e segue para a validação de método/content-type. O `webServer.register` declara `auth: 'required'` **explicitamente** (não depende do padrão do `dsh-host-webserver`) e `engines.dsh` fica em `>=0.3.0-rc.3` (não `>=0.3.0`: o DSH 0.3.0 estável ainda não existe e o rc.3 instalado recusaria o plugin), excluindo hosts que ignoram `WebRoute.auth`; por ser de mesma origem, o plugin **não envia headers CORS** (o `*` anterior era desnecessário). Uma sessão roda um aprimoramento manual por vez (erro `An enhancement is already running for this session`).
 
 **Ponto crítico**: handlers HTTP rodam **fora do contexto Cordis ativo** — todos os serviços (`llm`, `agents`, `commands`, `webServer`, `workingDirectory`) são **capturados como variáveis locais no `apply()`** e usados por referência.
 
@@ -377,7 +377,7 @@ Cada chamada `todo_write` faz o DSH desenhar um **cartão de checklist** na conv
 | 66 | Watermark só por índice: log compactado/reescrito podia identificar a lista errada | `digest` SHA-256 do prefixo; mismatch → fail-closed com aviso; write ao vivo ainda recupera (B3) |
 | 67 | O estado em memória de outra instância só era visto após reload: um GET não enxergava o que outro processo já tinha gravado no mesmo profile | `syncStateFromDisk` no GET relê o arquivo e adota entradas mais novas pelos carimbos (`updatedAt`/`at`/`createdAt`), inclusive uso e vínculos; um mark de Clear apaga o `todoState` coberto e um estado mais novo que ele o supersede; arquivo malformado só avisa. Testes: escrita de outra instância, filho de SO real visto pelo pai vivo, Clear entre A/B e escrita nova revivendo a sessão |
 | 68 | Troca de sessão durante o enhance: o slot de input é remontado por sessão e o cleanup de unmount abortava o fetch; o host salvava o plano, mas o prompt aprimorado se perdia ao voltar | Estado do pedido por `sessionId` fora do componente (`enhanceRuns`/`enhanceInbox`/`enhanceWatchers`); unmount não aborta, o resultado é entregue ao watcher da sessão ou fica na inbox até o próximo mount da **mesma** sessão; edição manual, fase bloqueada e undo continuam protegidos. Testes cobrem resultado em B, retorno com pedido ainda em voo, troca múltipla e confirmação de edição |
-| 69 | Revisão do catálogo awesome-dsh-plugin: rota HTTP sem `auth` explícito e `engines.dsh` ainda `^0.3.0-rc.3` | `webServer.register` declara `auth: 'required'`; `engines.dsh` vira `>=0.3.0` (exclui hosts que ignoram `WebRoute.auth`). A checagem de dono ficou como estava: só recusa quando há `peer` não-owner; `peer` ausente continua intencionalmente sem 403 pelo plugin (TC3 inalterado) |
+| 69 | Revisão do catálogo awesome-dsh-plugin: rota HTTP sem `auth` explícito e `engines.dsh` ainda `^0.3.0-rc.3` | `webServer.register` declara `auth: 'required'`; `engines.dsh` vira `>=0.3.0-rc.3` (exclui hosts que ignoram `WebRoute.auth`; `>=0.3.0` foi revertido porque o DSH 0.3.0-rc.3 instalado recusa carregar). A checagem de dono ficou como estava: só recusa quando há `peer` não-owner; `peer` ausente continua intencionalmente sem 403 pelo plugin (TC3 inalterado) |
 
 ---
 

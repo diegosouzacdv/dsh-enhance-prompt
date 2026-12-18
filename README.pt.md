@@ -157,7 +157,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 ## Instalação
 
-Requer DeepSeek Harness `>=0.3.0` e Node.js `>=20.3` (declarado em `engines`).
+Requer DeepSeek Harness `>=0.3.0-rc.3` e Node.js `>=20.3` (declarado em `engines`).
 
 ### Opção 1: Plugin Market (aba Discover)
 
