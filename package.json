@@ -51,7 +51,7 @@
   ],
   "engines": {
     "node": ">=20.3",
-    "dsh": ">=0.3.0-rc.3"
+    "dsh": ">=0.3.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0",
