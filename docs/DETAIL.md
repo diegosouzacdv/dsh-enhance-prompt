@@ -13,6 +13,8 @@ Transforms your brief prompt into a detailed, technically precise prompt using A
 
 You can also type `/enhance <your prompt>` directly in the composer. The result appears as a chat row and does not create a Task Plan panel.
 
+Switching sessions while an enhancement is running is safe: it keeps going and the enhanced prompt is delivered to the session where you clicked ✨ when you return — never to the session you switched to. If you come back before it finishes, the spinner and Cancel button reattach; if you edited that session's draft meanwhile, it asks before replacing it.
+
 ## Task Plan (live todo tracking)
 
 Every enhancement also produces a structured task breakdown (`<task_list>` JSON, parsed and stripped host-side). The enhanced prompt instructs the executing model to maintain that exact list with DSH's built-in `todo_write` tool; the plugin listens to session events and mirrors every `todo_write` call into the panel in real time.

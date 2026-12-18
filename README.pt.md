@@ -26,6 +26,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 - **Comando de barra** — `/enhance <texto>` direto no composer
 - **Usa o modelo da sessão** — sem API key separada; herda provider/modelo do seletor do composer
 - **Desfazer** — Ctrl+Z (⌘Z no macOS) restaura o prompt original após um aprimoramento (one-shot; um novo ✨ substitui o snapshot; funciona quando o composer expõe o hook `useInput` — no modo fallback por DOM não há desfazer; outros campos de texto focados mantêm o próprio Ctrl+Z)
+- **Troca de sessão durante o enhance** — se você trocar de sessão enquanto ✨ roda, o pedido continua e o prompt aprimorado chega na sessão onde você clicou (nunca naquela para a qual você trocou). Voltar com ele ainda em andamento reexibe o spinner e o Cancelar; um rascunho editado nesse meio tempo ainda pede confirmação antes de ser substituído
 
 ### Task Plan (a parte que o Roo/Zoo Code não tem)
 - **📋 Rastreamento ao vivo** — o painel marca tarefas `pendente → em progresso → concluída` em tempo real, fazendo fold das chamadas `todo_write` do modelo e dos eventos `todo/write` autoritativos da sessão

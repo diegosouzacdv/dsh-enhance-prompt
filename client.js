@@ -858,6 +858,25 @@ window.__ModuleLoader__.load({
           render() { return this.state.failed ? null : this.props.children; }
         }
 
+        // DSH keys a strict-session slot by session and remounts it on a switch
+        // (dsh-client-ui-renderer, StrictSessionEntry). An enhancement started in
+        // session A therefore has to outlive the component: the run, its result
+        // and a result that arrived while the user was elsewhere stay keyed by
+        // sessionId here, outside component state. A watcher is the mounted
+        // button for that session, if any; without one the result waits in the
+        // inbox for the next mount of the SAME session (never for another one).
+        var enhanceRuns = Object.create(null);     // sessionId -> { controller }
+        var enhanceInbox = Object.create(null);    // sessionId -> result waiting for its next mount
+        var enhanceWatchers = Object.create(null); // sessionId -> [callback(result)]
+        function deliverEnhanceResult(sid, result) {
+          var watchers = enhanceWatchers[sid];
+          if (watchers && watchers.length) {
+            watchers[watchers.length - 1](result);
+            return;
+          }
+          enhanceInbox[sid] = result;
+        }
+
         function EnhancePromptButton(props) {
           const inputActions = props.inputActions;
 
@@ -877,6 +896,7 @@ window.__ModuleLoader__.load({
           const [detailMode, setDetailMode] = React.useState('deep'); // 'quick' or 'deep'
           const [taskPlanOn, setTaskPlanOn] = React.useState(isTaskPlanEnabled());
           const abortRef = React.useRef(null);
+          const consumeRef = React.useRef(null);
           // Latest semantic draft state, readable from the async handler after the request returns.
           const bridgeRef = React.useRef(null);
           // BR-154: snapshot of the pre-enhance draft (bridged mode only) for the one-shot Ctrl+Z undo.
@@ -919,14 +939,41 @@ window.__ModuleLoader__.load({
             };
           }, []);
 
-          // Clean up on unmount
+          // Session switches remount this strict-session slot. Do NOT abort there:
+          // the request belongs to this session and its result is delivered to the
+          // next mount of the same session via enhanceInbox (or to the already
+          // remounted watcher). An explicit Cancel click still aborts.
           React.useEffect(function() {
+            var sid = sessionId;
+            function watch(result) {
+              consumeRef.current(result);
+              setLoading(false);
+            }
+            var watchers = enhanceWatchers[sid] || (enhanceWatchers[sid] = []);
+            watchers.push(watch);
+            var run = enhanceRuns[sid];
+            // Returning while the request is still running reattaches the spinner
+            // and the cancel handle to the same session-bound run.
+            if (run) {
+              setLoading(true);
+              abortRef.current = run.controller;
+            }
             return function() {
-              if (abortRef.current) {
-                abortRef.current.abort();
-              }
+              watchers.splice(watchers.indexOf(watch), 1);
             };
-          }, []);
+          }, [sessionId]);
+
+          // A queued result is consumed only once the useInput bridge of this
+          // mount has reported, so its edit/phase checks see the real draft.
+          // Without the hook (DOM fallback) we consume it immediately.
+          React.useEffect(function() {
+            if (!enhanceInbox[sessionId]) return;
+            if (bridge === null && !bridgeFailed && typeof props.useInput === 'function') return;
+            var queued = enhanceInbox[sessionId];
+            delete enhanceInbox[sessionId];
+            consumeRef.current(queued);
+            setLoading(false);
+          }, [bridge, bridgeFailed, sessionId]);
 
           // Clear error after 5 seconds
           React.useEffect(function() {
@@ -959,6 +1006,41 @@ window.__ModuleLoader__.load({
           var draftPresent = bridged ? bridge.draft.trim().length > 0 : hasDraft;
           // The editor is read-only while a message is being sent: do not rewrite it then.
           var canEnhance = draftPresent && !loading && (!bridged || bridge.phase === 'plain');
+
+          // Apply a settled result with the LATEST draft state of this mount (the
+          // same checks the old in-handler path did, moved here so a result that
+          // survived a session switch is judged against the input the user sees now).
+          consumeRef.current = function(result) {
+            if (result.usage) setLastUsage(result.usage);
+            if (!result.ok) {
+              setError(result.message);
+              if (inputActions && inputActions.notify) inputActions.notify('error', result.message);
+              return;
+            }
+            var latest = bridgeRef.current;
+            if (!bridgeFailed && latest) {
+              if (latest.phase !== 'plain') {
+                setError(uiText(uiStrings, 'error.draftBlocked', 'The draft was sent or blocked during the enhancement; result discarded.'));
+                return;
+              }
+              if (latest.draft.trim() !== result.draft) {
+                var okReplace = true;
+                try {
+                  okReplace = window.confirm(uiText(uiStrings, 'confirm.replace', 'You edited the draft while the enhancement was running. Replace it with the enhanced text?'));
+                  // S-3: non-destructive replace (the pre-enhance snapshot is one Ctrl+Z away),
+                  // so a failed dialog proceeds instead of wedging the flow.
+                } catch (e) { okReplace = true; }
+                if (!okReplace) return;
+              }
+            }
+            if (inputActions && inputActions.setDraft) {
+              if (bridged) undoRef.current = result.draft; // BR-154: snapshot before applying
+              inputActions.setDraft(result.enhanced);
+            }
+            if (result.truncated) {
+              setWarn(uiText(uiStrings, 'warn.truncated', 'The model response was cut by maxOutputTokens: review the end of the prompt.'));
+            }
+          };
 
           // BR-154: one-shot Ctrl+Z (Cmd+Z on mac) restores the pre-enhance draft via
           // setDraft. Registered only in bridged mode — without setDraft there is no way
@@ -1011,6 +1093,7 @@ window.__ModuleLoader__.load({
 
             var controller = new AbortController();
             abortRef.current = controller;
+            enhanceRuns[sessionId] = { controller: controller };
 
             try {
               // Call the Host web route via fetch
@@ -1034,60 +1117,38 @@ window.__ModuleLoader__.load({
               try {
                 data = JSON.parse(responseText);
               } catch (parseErr) {
-                var errMsg = uiTemplate(uiStrings, 'error.invalidResponse', 'Server returned invalid response (HTTP {status}): {body}', { status: response.status, body: responseText.substring(0, 200) });
-                setError(errMsg);
-                if (inputActions && inputActions.notify) {
-                  inputActions.notify('error', errMsg);
-                }
+                deliverEnhanceResult(sessionId, {
+                  ok: false,
+                  message: uiTemplate(uiStrings, 'error.invalidResponse', 'Server returned invalid response (HTTP {status}): {body}', { status: response.status, body: responseText.substring(0, 200) }),
+                });
                 return;
               }
 
-              if (data && data.usage) setLastUsage(data.usage);
               if (response.ok && data.enhanced) {
-                // The request takes seconds: never overwrite what the user did meanwhile.
-                var latest = bridgeRef.current;
-                if (!bridgeFailed && latest) {
-                  if (latest.phase !== 'plain') {
-                    setError(uiText(uiStrings, 'error.draftBlocked', 'The draft was sent or blocked during the enhancement; result discarded.'));
-                    return;
-                  }
-                  if (latest.draft.trim() !== draft) {
-                    var okReplace = true;
-                    try {
-                      okReplace = window.confirm(uiText(uiStrings, 'confirm.replace', 'You edited the draft while the enhancement was running. Replace it with the enhanced text?'));
-                      // S-3: non-destructive replace (the pre-enhance snapshot is one Ctrl+Z away),
-                      // so a failed dialog proceeds instead of wedging the flow.
-                    } catch (e) { okReplace = true; }
-                    if (!okReplace) return;
-                  }
-                }
-                // Replace the draft with the enhanced text
-                if (inputActions && inputActions.setDraft) {
-                  if (bridged) undoRef.current = draft; // BR-154: snapshot before applying
-                  inputActions.setDraft(data.enhanced);
-                }
-                if (data.truncated) {
-                  setWarn(uiText(uiStrings, 'warn.truncated', 'The model response was cut by maxOutputTokens: review the end of the prompt.'));
-                }
+                deliverEnhanceResult(sessionId, {
+                  ok: true,
+                  enhanced: data.enhanced,
+                  draft: draft,
+                  truncated: data.truncated,
+                  usage: data.usage || null,
+                });
               } else {
-                var errMsg = data.error || ('HTTP ' + response.status);
-                setError(errMsg);
-                if (inputActions && inputActions.notify) {
-                  inputActions.notify('error', errMsg);
-                }
+                deliverEnhanceResult(sessionId, {
+                  ok: false,
+                  message: data.error || ('HTTP ' + response.status),
+                  usage: data.usage || null,
+                });
               }
             } catch (err) {
               if (!controller.signal.aborted) {
-                var errMsg2 = (err && err.message) || String(err);
-                setError(errMsg2);
-                if (inputActions && inputActions.notify) {
-                  inputActions.notify('error', errMsg2);
-                }
+                deliverEnhanceResult(sessionId, { ok: false, message: (err && err.message) || String(err) });
               }
             } finally {
               if (!controller.signal.aborted) {
                 setLoading(false);
               }
+              var run = enhanceRuns[sessionId];
+              if (run && run.controller === controller) delete enhanceRuns[sessionId];
               // A late finally from an aborted request must not drop the newer request's
               // controller (C1): only clear the slot while it is still ours.
               if (abortRef.current === controller) abortRef.current = null;
@@ -1098,6 +1159,7 @@ window.__ModuleLoader__.load({
             if (loading) {
               if (abortRef.current) {
                 abortRef.current.abort();
+                delete enhanceRuns[sessionId];
                 setLoading(false);
               }
               return;
