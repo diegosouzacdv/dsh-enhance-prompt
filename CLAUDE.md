@@ -107,6 +107,7 @@ Two halves, per the DSH bundle model:
 - **v1.9.0 Native `todo_write` card hidden** — done (while the Task Plan is on, DSH's own checklist card is shadowed through the keyed slot `tool.call.toolview` at `priority: -1`; `hideNativeTodoCard: false` and `panel: off` keep it)
 - **v1.10.0 Audit hardening** — done (durable Clear with a SHA-256 prefix digest, GET read-through of another process's saved state, client hardening, required POST `sessionId`, CI workflow and release guard)
 - **v1.10.1 Route admission + session-switch fix** — done (explicit `auth: 'required'` + `engines.dsh >=0.3.0` for the catalog security notice; an enhance in flight survives a session switch and lands in its origin input)
+- **v1.10.2 Correct npm release artifact** — done (republished from the corrected master tree after PR #18; `1.10.1` tarball had been built from the pre-merge `>=0.3.0-rc.3` tree)
 
 > **Full details:** `.agents/reference/state/completed-features.md`
 
