@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **An enhancement survives a session switch and lands in its origin input** — DSH keys the strict-session input slot by session and remounts it on a switch; the unmount cleanup used to abort the in-flight fetch, so the Host saved the Task Plan but the enhanced prompt was lost when you came back. The request is now tracked per `sessionId` outside the component (`enhanceRuns` / `enhanceInbox` / `enhanceWatchers` in `client.js`): unmount no longer aborts it; the mounted watcher of the origin session consumes the result, otherwise the result waits in an in-memory inbox for that same session's next mount and never crosses to another session. Returning while it is still running reattaches the spinner and Cancel handle; the existing edit confirmation, blocked-phase discard and Ctrl+Z snapshot still apply. Only an explicit Cancel aborts.
+
 ## [1.10.0] - 2026-12-17
 
 ### Fixed

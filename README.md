@@ -26,6 +26,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 - **Slash command** — `/enhance <text>` directly in the composer
 - **Uses your session's model** — no separate API key; inherits provider/model from the composer
 - **Undo** — Ctrl+Z (⌘Z on macOS) restores your original prompt after an enhancement (one-shot; a new ✨ replaces the snapshot; works when the composer exposes the `useInput` hook — the DOM-fallback mode has no undo; other focused text fields keep their own Ctrl+Z)
+- **Session switch while enhancing** — if you change sessions while ✨ is running, the request keeps going and the enhanced prompt lands in the session where you clicked it (never in the one you switched to). Coming back while it is still running shows the spinner and Cancel again; a draft you edited meanwhile still asks before being replaced
 
 ### Task Plan (the part Roo/Zoo Code doesn't have)
 - **📋 Live tracking** — the panel marks tasks `pending → in_progress → completed` in real time by folding the model's `todo_write` calls and the authoritative `todo/write` session events
