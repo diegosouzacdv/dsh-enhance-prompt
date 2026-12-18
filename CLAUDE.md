@@ -83,7 +83,7 @@ Two halves, per the DSH bundle model:
 - **Capture Cordis services in `apply()`** — HTTP handlers run outside the active context; never call `ctx.<service>` at request time.
 - **No `export const Config`** — a plain JSON Schema breaks the DSH loader; read config only from `apply(ctx, config)`.
 - **Factory id = npm name** — `client.js` `__ModuleLoader__.load({ id })` must equal `package.json → name` exactly.
-- **Route is owner-only, same-origin** — declare `auth: 'required'` explicitly; any `principal.kind !== 'owner'` gets 403; send no CORS headers. `engines.dsh` must stay `>=0.3.0-rc.3` (hosts that ignore `WebRoute.auth` are excluded).
+- **Route is owner-only, same-origin** — declare `auth: 'required'` explicitly; any present `principal.kind !== 'owner'` gets 403; a missing peer is intentionally not rejected by the plugin (TC3); send no CORS headers. `engines.dsh` must stay `>=0.3.0` (hosts that ignore `WebRoute.auth` are excluded).
 - **Client has no build** — keep `client.js` plain ES5-style script (`var`, `h = React.createElement`), no imports, no hardcoded colors.
 - **Docs move together** — a behavior change updates `README.md`, `README.pt.md`, `docs/TECHNICAL.md`, `docs/DETAIL.md` and `CHANGELOG.md`.
 - **Never publish unasked** — `npm publish` / `npm run release` bump the version (`prepublishOnly`), commit and push.
@@ -106,7 +106,7 @@ Two halves, per the DSH bundle model:
 - **v1.8.2 Unsent-plan supersede** — done (a ✨ repeated before sending re-rolls the previous plan instead of stacking a second one)
 - **v1.9.0 Native `todo_write` card hidden** — done (while the Task Plan is on, DSH's own checklist card is shadowed through the keyed slot `tool.call.toolview` at `priority: -1`; `hideNativeTodoCard: false` and `panel: off` keep it)
 - **v1.10.0 Audit hardening** — done (durable Clear with a SHA-256 prefix digest, GET read-through of another process's saved state, client hardening, required POST `sessionId`, CI workflow and release guard)
-- **v1.10.1 Route admission + session-switch fix** — done (explicit `auth: 'required'` + `engines.dsh >=0.3.0-rc.3` for the catalog security notice; an enhance in flight survives a session switch and lands in its origin input)
+- **v1.10.1 Route admission + session-switch fix** — done (explicit `auth: 'required'` + `engines.dsh >=0.3.0` for the catalog security notice; an enhance in flight survives a session switch and lands in its origin input)
 
 > **Full details:** `.agents/reference/state/completed-features.md`
 

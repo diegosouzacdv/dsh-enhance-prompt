@@ -2,7 +2,7 @@
 
 > Referência técnica de como o plugin funciona por dentro: arquitetura, fluxos de dados, modelo de estado, APIs do Cordis/DSH utilizadas, decisões de projeto e armadilhas encontradas.
 >
-> Versão documentada: **1.10.1** · auditoria original contra o código do **DeepSeek Harness 44.7.0**; runtime atual verificado em **0.3.0-rc.3** (`engines.dsh: >=0.3.0-rc.3`) · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
+> Versão documentada: **1.10.1** · auditoria original contra o código do **DeepSeek Harness 44.7.0**; runtime de teste **0.3.0-rc.3**; faixa declarada em `engines.dsh: >=0.3.0` · [README (EN)](../README.md) · [README (PT)](../README.pt.md)
 
 ---
 
@@ -204,7 +204,7 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 | `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes, cancela agente + subagentes (best-effort) e grava o watermark durável do Clear (`clearedLogs`) para a raiz e os descendentes |
 | `OPTIONS` | — | 204 | Preflight (mesma origem, sem headers CORS) |
 
-**Segurança da rota**: o handler recebe o `peer` (`PeerScope`) como terceiro parâmetro. O `Principal` base só tem `{ kind: 'owner' }` e é extensível por outros plugins, então qualquer `principal.kind` diferente de `owner` recebe **403** (falha fechada); o handler não decide sobre `peer` ausente (a rota `required` do host o barra antes). O `webServer.register` declara `auth: 'required'` **explicitamente** (não depende do padrão do `dsh-host-webserver`) e `engines.dsh` fica em `>=0.3.0-rc.3`, excluindo hosts que ignoram `WebRoute.auth`; por ser de mesma origem, o plugin **não envia headers CORS** (o `*` anterior era desnecessário). Uma sessão roda um aprimoramento manual por vez (erro `An enhancement is already running for this session`).
+**Segurança da rota**: o handler recebe o `peer` (`PeerScope`) como terceiro parâmetro. O `Principal` base só tem `{ kind: 'owner' }` e é extensível por outros plugins, então qualquer `principal.kind` diferente de `owner` recebe **403**; um `peer` ausente continua passando pela checagem de dono (comportamento intencional coberto pelo TC3) e segue para a validação de método/content-type. O `webServer.register` declara `auth: 'required'` **explicitamente** (não depende do padrão do `dsh-host-webserver`) e `engines.dsh` fica em `>=0.3.0`, excluindo hosts que ignoram `WebRoute.auth`; por ser de mesma origem, o plugin **não envia headers CORS** (o `*` anterior era desnecessário). Uma sessão roda um aprimoramento manual por vez (erro `An enhancement is already running for this session`).
 
 **Ponto crítico**: handlers HTTP rodam **fora do contexto Cordis ativo** — todos os serviços (`llm`, `agents`, `commands`, `webServer`, `workingDirectory`) são **capturados como variáveis locais no `apply()`** e usados por referência.
 
@@ -377,7 +377,7 @@ Cada chamada `todo_write` faz o DSH desenhar um **cartão de checklist** na conv
 | 66 | Watermark só por índice: log compactado/reescrito podia identificar a lista errada | `digest` SHA-256 do prefixo; mismatch → fail-closed com aviso; write ao vivo ainda recupera (B3) |
 | 67 | O estado em memória de outra instância só era visto após reload: um GET não enxergava o que outro processo já tinha gravado no mesmo profile | `syncStateFromDisk` no GET relê o arquivo e adota entradas mais novas pelos carimbos (`updatedAt`/`at`/`createdAt`), inclusive uso e vínculos; um mark de Clear apaga o `todoState` coberto e um estado mais novo que ele o supersede; arquivo malformado só avisa. Testes: escrita de outra instância, filho de SO real visto pelo pai vivo, Clear entre A/B e escrita nova revivendo a sessão |
 | 68 | Troca de sessão durante o enhance: o slot de input é remontado por sessão e o cleanup de unmount abortava o fetch; o host salvava o plano, mas o prompt aprimorado se perdia ao voltar | Estado do pedido por `sessionId` fora do componente (`enhanceRuns`/`enhanceInbox`/`enhanceWatchers`); unmount não aborta, o resultado é entregue ao watcher da sessão ou fica na inbox até o próximo mount da **mesma** sessão; edição manual, fase bloqueada e undo continuam protegidos. Testes cobrem resultado em B, retorno com pedido ainda em voo, troca múltipla e confirmação de edição |
-| 69 | Revisão do catálogo awesome-dsh-plugin: rota HTTP sem `auth` explícito e `engines.dsh` ainda `^0.3.0-rc.3` | `webServer.register` declara `auth: 'required'`; `engines.dsh` vira `>=0.3.0-rc.3` (mesma linha auditada, aceita pelo guia do catálogo, que cita `>=0.3.0-rc.1`; estável 0.3.0 ainda não existe). A checagem de dono ficou como estava: só recusa quando há `peer` não-owner; `peer` ausente continua coberto pela admissão `required` do host (TC-3 inalterado) |
+| 69 | Revisão do catálogo awesome-dsh-plugin: rota HTTP sem `auth` explícito e `engines.dsh` ainda `^0.3.0-rc.3` | `webServer.register` declara `auth: 'required'`; `engines.dsh` vira `>=0.3.0` (exclui hosts que ignoram `WebRoute.auth`). A checagem de dono ficou como estava: só recusa quando há `peer` não-owner; `peer` ausente continua intencionalmente sem 403 pelo plugin (TC3 inalterado) |
 
 ---
 
@@ -456,7 +456,7 @@ APIs que o fluxo de aprimoramento (`/enhance`, rota web e card do composer) usa 
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/llm-streaming.md>
 - **Human Commands** — `ctx.commands.register`, `CommandDefinition` (`name`, `description`, `input.hint`), `CommandInvocation` (`agent`, `rawInput`, `signal`) e `CommandResult` (`success`/`error` com `text`), usados pelo `/enhance`
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/commands.md>
-- **HTTP Server** — `ctx.webServer.register({ kind, path, auth, handler })`, handler `(req, res, peer?)`, ordem de match (exato, prefixo mais longo, fallback); a rota declara `auth: 'required'` explicitamente e o handler ainda exige `peer` com principal `owner` (403 caso contrário)
+- **HTTP Server** — `ctx.webServer.register({ kind, path, auth, handler })`, handler `(req, res, peer?)`, ordem de match (exato, prefixo mais longo, fallback); a rota declara `auth: 'required'` explicitamente e o handler mantém a checagem owner-only para um Peer presente (403 para principal não-owner; Peer ausente não é barrado pelo plugin, TC3)
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/web-server.md>
 - **Web Client Slots** — `ctx.slots.inject`/`register`, cardinalidade `list`, props padrão `useInput`/`inputActions` (`ui-conversation`) e a hierarquia que contém `conversation.input.right` e `conversation.composer.dock` sob `conversation.composer.bar`
   <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/slots.md>
