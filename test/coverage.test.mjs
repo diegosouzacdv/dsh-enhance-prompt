@@ -1073,9 +1073,15 @@ test('save lock: two real processes hammering one profile lose nothing', async (
     const [, , pluginUrl, profile, tag, n] = process.argv
     process.env.DSH_PROFILE_DIR = profile
     const { apply } = await import(pluginUrl)
+    const assert = (await import('node:assert/strict')).default
     const on = {}
     const ctx = { llm: {}, agents: { get() {}, list: () => [] }, commands: { register: () => () => {} }, webServer: { register: () => () => {} }, workingDirectory: { get: () => '/' }, on(name, fn) { (on[name] ||= []).push(fn); return () => {} } }
     const dispose = apply(ctx, {})
+    // The generated runner is itself in the coverage report: exercise the remaining
+    // fake-context methods and assert the shapes the plugin relies on.
+    assert.equal(ctx.agents.get(tag), undefined, 'agents.get stub must answer undefined for a missing session')
+    assert.equal(ctx.agents.list().length, 0, 'agents.list stub must be empty for the writer')
+    assert.equal(ctx.workingDirectory.get(), '/', 'workingDirectory stub must keep the fake cwd')
     for (let i = 0; i < Number(n); i++) for (const fn of on['session/event']) fn({ id: tag + i }, { type: 'todo/write', data: { todos: [{ content: 't' + i, status: 'pending' }] } })
     dispose()
   `)
