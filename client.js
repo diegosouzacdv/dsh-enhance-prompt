@@ -669,6 +669,7 @@ window.__ModuleLoader__.load({
           var toggleTitle = expanded ? uiText(servedUi, 'panel.collapse', 'Collapse task list') : uiText(servedUi, 'panel.expand', 'Expand task list');
           var liveTitle = uiText(servedUi, 'panel.liveTitle', "Statuses come from the model's actual todo_write calls");
           var planTitle = uiText(servedUi, 'panel.planTitle', 'Generated plan, not yet tracked by the model');
+          var staleTitle = uiText(servedUi, 'panel.staleTitle', 'The last turn ended with unfinished tasks. The list may be out of date; ask the agent to reconcile it with todo_write.');
 
           var panel = h('div', { style: panelStyle },
             // Header
@@ -707,6 +708,12 @@ window.__ModuleLoader__.load({
                 } })),
               h('span', { title: statsTitle, style: { fontFamily: 'monospace', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap', flexShrink: 0 } },
                 doneCount + '/' + rows.length + (inProgress ? '+' + inProgress : '') + ' · ' + pct + '%' + (totalEst ? ' · ~' + totalEst + 'm' : '')),
+              state.stale === true
+                ? h('span', {
+                    title: staleTitle,
+                    style: { fontSize: 10, fontWeight: 700, lineHeight: '16px', padding: '0 6px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0, color: 'var(--dsw-alias-state-warn-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent)', background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent)' },
+                  }, uiText(servedUi, 'panel.staleChip', 'list may be out of date'))
+                : null,
               state.usage && state.usage.calls
                 ? h('span', {
                     title: usageTitle(state.usage, servedUi),

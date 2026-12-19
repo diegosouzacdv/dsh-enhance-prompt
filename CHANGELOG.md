@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Task Plan "stale" observability + closing nudge** — a `turn/end` whose `reason.kind` is `completed` with pending/in_progress todos now sets `staleAt` + `staleWriteAt` (the last write's `updatedAt`) without changing any status. GET exposes `stale`/`staleAt`; the panel shows a localized "list may be out of date" chip while it is true. A new `todo/write` clears `staleAt`, `staleWriteAt` and `staleNudgedAt`, and increments the monotonic `todoRev` (also in the tree stamp, closing the same-ms collision hole). The model gets one reminder per stale state: via `systemPrompt.context`, or through `agent.inject` for `complete: true` personas; `staleNudgedAt` is the hard once-only gate and new completed turn with pending work re-arms it. No status is auto-completed.
+
+### Changed
+- **Task Management prompt now requires closing the list** — `taskManagementBody` and the plugin's `todo_write`-shim description say to call `todo_write` whenever a task changes status and, before the final answer of every turn, to mark finished work completed (never leave finished work in_progress), record blockers truthfully and not resend a truly unchanged list.
+
 ## [1.10.2] - 2026-12-18
 
 ### Fixed

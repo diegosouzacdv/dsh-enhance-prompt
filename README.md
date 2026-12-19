@@ -30,6 +30,7 @@ AI-powered prompt enhancement for [DeepSeek Harness](https://github.com/deepseek
 
 ### Task Plan (the part Roo/Zoo Code doesn't have)
 - **📋 Live tracking** — the panel marks tasks `pending → in_progress → completed` in real time by folding the model's `todo_write` calls and the authoritative `todo/write` session events
+- **⚠️ Stale-plan caveat** — when a turn ends as completed with tasks still pending/in progress, the panel shows "list may be out of date" until the next `todo_write`; the model gets one reminder per stale state (also via `agent.inject` on `complete` personas). Statuses are never auto-completed
 - **⚖️ Weighted progress bar** — each task carries an LLM-estimated effort weight (1–5); the bar advances by **complexity**, not task count
 - **⏱️ Time estimates** — per-task `~Xm` estimate and a `~Ym` total in the header
 - **🔗 Dependency chips** — `⇠ T1,T2` chips with indentation; blocked tasks dim until their dependencies complete

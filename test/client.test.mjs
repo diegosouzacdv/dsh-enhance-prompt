@@ -1263,3 +1263,25 @@ test('panel: hover titles follow the served Portuguese dictionary', async () => 
   const stats = findAll(app.tree, (n) => n.tag === 'span' && /^\d+\/\d+.*·/.test(textOf(n)))
   assert.match(stats[0].props.title, /^Legenda: concluídas\/planejadas/)
 })
+
+test('panel: a stale Task Plan shows a localized caveat chip, and it disappears when stale clears', async () => {
+  const fresh = await panelWith(planState({ stale: false }))
+  assert.doesNotMatch(textOf(fresh.app.tree), /list may be out of date/)
+
+  const e = env()
+  let stale = true
+  e.fetchHandler = () => jsonRes(planState({ stale, stamp: stale ? 'st1' : 'st2' }))
+  const app = e.mount('enhance-prompt-task-panel', { sessionId: 's1' }); await settle()
+  assert.match(textOf(app.tree), /list may be out of date/)
+  const chip = findAll(app.tree, (n) => n.tag === 'span' && typeof n.props.title === 'string' && /The last turn ended/.test(n.props.title))[0]
+  assert.ok(chip, 'the chip carries the stale explanation as its tooltip')
+  assert.match(chip.props.title, /ask the agent to reconcile it with todo_write/)
+
+  stale = false
+  e.advance(1500); await settle()
+  assert.doesNotMatch(textOf(app.tree), /list may be out of date/, 'stale=false hides the chip')
+
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8')).ui
+  const p = await panelWith(planState({ stale: true, ui: { en: pt, pt } }), { lang: 'pt-BR' })
+  assert.match(textOf(p.app.tree), /lista pode estar desatualizada/)
+})

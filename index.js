@@ -96,7 +96,7 @@ Rules for the task list:
  */
 function taskManagementBody(tasks) {
   const lines = tasks.map((t) => `- ${t.content}`).join('\n')
-  return `Track this task list with the todo_write tool. Every call REPLACES the whole list, so send the complete array. Create the tasks at the start, copy each task's text EXACTLY as written below (do not reword it, never repeat a text), keep at most one task in_progress, and mark tasks completed as they finish. Call todo_write only when a task changes status and batch several changes into one call when you can; do not resend an unchanged list. If the plan changes (errors, discoveries), update the list instead of abandoning it.
+  return `Track this task list with the todo_write tool. Every call REPLACES the whole list, so send the complete array. Create the tasks at the start, copy each task's text EXACTLY as written below (do not reword it, never repeat a text), keep at most one task in_progress, and mark tasks completed as they finish. Call todo_write whenever a task changes status. Before your final answer of every turn, reconcile the list: mark finished work completed (never leave finished work in_progress), record blockers truthfully, and do not resend a truly unchanged list. If the plan changes (errors, discoveries), update the list instead of abandoning it.
 ${lines}`
 }
 
@@ -106,6 +106,9 @@ function taskManagementSection(tasks) {
 ## Task Management
 ${taskManagementBody(tasks)}`
 }
+
+/** Lembrete único de lista possivelmente velha (systemPrompt ou persona complete). */
+const STALE_NUDGE_TEXT = 'The Task Plan still has unfinished items after the last turn — reconcile with todo_write before continuing.'
 
 // --- v1.8.0: Task Plan tracking in any preset -------------------------------------
 // A `minimal`-style preset mounts no dsh-tool-todo (the model has no todo_write
@@ -238,7 +241,8 @@ function defineTodoWriteShim(api) {
       'Record and update a task list to plan multi-step work and show progress; skip it for trivial '
       + 'single-step tasks. Add one todo per concrete step before you start. '
       + 'While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. '
-      + 'Mark each todo `completed` as soon as it is done.',
+      + 'Mark each todo `completed` as soon as it is done. '
+      + 'Before your final answer of every turn, reconcile the list: mark finished work completed (never leave finished work in_progress), record blockers truthfully, and do not resend a truly unchanged list.',
     parameters: {
       todos: {
         type: 'array',
@@ -961,7 +965,11 @@ export function apply(ctx, config) {
    */
   function deliverPlanByInject(sid) {
     if (!promptIsComplete(sid)) return
-    const dueTasks = todoState.get(sid)?.dueTasks || []
+    const st = todoState.get(sid)
+    if (taskPlanPrefs.get(sid) === true && st?.staleAt && !st.staleNudgedAt) {
+      deliverStaleReminderByInject(sid, st)
+    }
+    const dueTasks = st?.dueTasks || []
     if (dueTasks.length === 0 || taskPlanPrefs.get(sid) !== true) return
     const signature = dueTasks.map((t) => t.content).join('\n')
     if (injectedPlans.get(sid) === signature) return
@@ -982,6 +990,49 @@ export function apply(ctx, config) {
     } catch (err) {
       console.warn('[enhance-prompt] plan injection failed:', err?.message)
     }
+  }
+
+  /**
+   * Lembrete para persona `complete`, onde systemPrompt.context não chega ao modelo.
+   * Usa o mesmo agent.inject de deliverPlanByInject; quem chama garante o modo e a
+   * preferência. Só injeta uma vez por estado stale: staleNudgedAt é a trava.
+   */
+  function deliverStaleReminderByInject(sid, st) {
+    const agent = agents.get(sid)
+    if (typeof agent?.inject !== 'function') return
+    try {
+      agent.inject({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: STALE_NUDGE_TEXT }],
+        source: {
+          kind: PLAN_CONTEXT_KIND,
+          form: 'notice',
+          summary: 'Task Plan may be stale: reconcile unfinished items with todo_write',
+        },
+      })
+      st.staleNudgedAt = Date.now()
+      saveStateNow()
+    } catch (err) {
+      console.warn('[enhance-prompt] stale reminder injection failed:', err?.message)
+    }
+  }
+
+  /**
+   * Só `turn/end` com reason.kind === 'completed' conta: erro, cancelamento, timeout
+   * ou bloqueio também podem terminar com item aberto e não provam que a lista está
+   * velha. Não mexe em status nem em updatedAt (o último write continua a referência);
+   * staleAt e staleWriteAt só sinalizam que aquele snapshot pode ter ficado para trás.
+   */
+  function markStaleOnTurnEnd(sid) {
+    const st = todoState.get(sid)
+    if (!st || !Array.isArray(st.todos)) return false
+    if (!st.todos.some((t) => t.status === 'pending' || t.status === 'in_progress')) return false
+    st.staleAt = Date.now()
+    st.staleWriteAt = st.updatedAt || 0
+    st.staleNudgedAt = 0
+    saveStateNow()
+    return true
   }
 
   function foldTodosInto(sid, rawTodos) {
@@ -1023,6 +1074,10 @@ export function apply(ctx, config) {
       source: 'live',
       dueTasks: [], // the model is tracking now: nothing is pending instruction
       updatedAt: Date.now(),
+      staleAt: 0,
+      staleWriteAt: 0,
+      staleNudgedAt: 0,
+      todoRev: (prev?.todoRev || 0) + 1,
     })
     pruneTodoState()
     saveStateNow()
@@ -1422,12 +1477,19 @@ export function apply(ctx, config) {
   /** Cheap change marker for the whole tree (lets the client skip unchanged polls). */
   function treeStamp(rootSid) {
     let maxUpdated = todoState.get(rootSid)?.updatedAt || 0
+    let maxStale = todoState.get(rootSid)?.staleAt || 0
+    let maxTodoRev = todoState.get(rootSid)?.todoRev || 0
     for (const child of descendantsOf(rootSid)) {
-      const u = todoState.get(child)?.updatedAt || 0
+      const cs = todoState.get(child)
+      const u = cs?.updatedAt || 0
       if (u > maxUpdated) maxUpdated = u
+      const s = cs?.staleAt || 0
+      if (s > maxStale) maxStale = s
+      const r = cs?.todoRev || 0
+      if (r > maxTodoRev) maxTodoRev = r
     }
     // usage changes must bump the stamp too, or the client would keep a stale ⚡ counter
-    return maxUpdated + '.' + linksVersion + '.' + (todoState.get(rootSid)?.rev || 0) + '.' + (usageStats.get(rootSid)?.updatedAt || 0)
+    return maxUpdated + '.' + linksVersion + '.' + (todoState.get(rootSid)?.rev || 0) + '.' + (usageStats.get(rootSid)?.updatedAt || 0) + '.' + maxStale + '.' + maxTodoRev
   }
 
   /** Stop the session's agent and its subagents (best effort, documented APIs). */
@@ -1485,6 +1547,11 @@ export function apply(ctx, config) {
         // 3) committed todo/write snapshot (authoritative, last write wins)
         if (event.type === 'todo/write') {
           foldTodosInto(sid, event.data?.todos)
+        }
+        // 3b) turno concluído com itens abertos -> o snapshot pode ter ficado para trás
+        if (event.type === 'turn/end') {
+          if (event.data?.reason?.kind === 'completed' && markStaleOnTurnEnd(sid)) deliverPlanByInject(sid)
+          return
         }
       } catch (err) {
         // Never break the session feed because of panel bookkeeping — but never
@@ -1567,9 +1634,18 @@ export function apply(ctx, config) {
             // docs also describe `session` directly. Accept both.
             const sid = assembleCtx?.agent?.session?.id || assembleCtx?.session?.id || assembleCtx?.agent?.id
             const st = sid ? todoState.get(sid) : null
-            if (!st || !Array.isArray(st.dueTasks) || st.dueTasks.length === 0) return ''
-            if (taskPlanPrefs.get(sid) !== true) return ''
-            return '## Task Management\n' + taskManagementBody(st.dueTasks)
+            if (!st || taskPlanPrefs.get(sid) !== true) return ''
+            const parts = []
+            // Uma única injeção por estado stale; turn/end novo com pendências rearma.
+            if (st.staleAt && !st.staleNudgedAt) {
+              st.staleNudgedAt = Date.now()
+              saveStateNow()
+              parts.push(STALE_NUDGE_TEXT)
+            }
+            if (Array.isArray(st.dueTasks) && st.dueTasks.length > 0) {
+              parts.push('## Task Management\n' + taskManagementBody(st.dueTasks))
+            }
+            return parts.join('\n\n')
           } catch { return '' }
         },
       })
@@ -1841,15 +1917,16 @@ export function apply(ctx, config) {
                 reconcileFromLog(sid)
               }
               const state = sid ? todoState.get(sid) : undefined
+              const stale = !!(state && state.staleAt)
               const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
               res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
               if (!hasTree) {
-                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
+                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], stale: false, staleAt: 0, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
                 return
               }
               const stamp = treeStamp(sid)
               if (since && since === stamp) {
-                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
+                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, stale, staleAt: state?.staleAt || 0, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
                 return
               }
               res.end(JSON.stringify({
@@ -1860,6 +1937,8 @@ export function apply(ctx, config) {
                 todos: state?.todos ?? null,
                 source: state?.source || 'plan',
                 updatedAt: state?.updatedAt || 0,
+                stale,
+                staleAt: state?.staleAt || 0,
                 stamp,
                 rows: composeRows(sid),
                 usage: usageStats.get(sid) || null,
@@ -1870,7 +1949,7 @@ export function apply(ctx, config) {
               console.warn('[enhance-prompt] Task Plan GET failed' + (sid ? ' for session ' + sid : '') + ':', err?.stack || err?.message || String(err))
               // Headers already sent (status locked to 200): only the body is completed; otherwise the
               // degraded answer is written from scratch. Either way the client gets a parseable plan.
-              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], usage: null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi })
+              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], stale: false, staleAt: 0, usage: null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi })
               if (!res.headersSent) {
                 res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
               }

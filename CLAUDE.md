@@ -35,7 +35,7 @@ No env file and no local services. The host reads `DSH_PROFILE_DIR` (or `DSH_PRO
 
 | Check | Command | Notes |
 |---|---|---|
-| test | `npm test` | 1577 tests, ~1–2 min (9 files; DSH tool peers resolved by `test/shims/register.mjs`) |
+| test | `npm test` | 1584 tests, ~1–2 min (9 files; DSH tool peers resolved by `test/shims/register.mjs`) |
 | coverage | `npm run coverage` | must stay at 100% lines/branches/functions for `index.js` and `client.js` |
 
 Single test: `node --test --test-name-pattern="<name>" test/coverage.test.mjs`
