@@ -30,6 +30,7 @@ Aprimoramento de prompts com IA para o [DeepSeek Harness](https://github.com/dee
 
 ### Task Plan (a parte que o Roo/Zoo Code não tem)
 - **📋 Rastreamento ao vivo** — o painel marca tarefas `pendente → em progresso → concluída` em tempo real, fazendo fold das chamadas `todo_write` do modelo e dos eventos `todo/write` autoritativos da sessão
+- **⚠️ Aviso de plano possivelmente desatualizado** — quando um turno termina como concluído com tarefas ainda pendentes/em progresso, o painel mostra "lista pode estar desatualizada" até o próximo `todo_write`; o modelo recebe um lembrete por estado stale (também via `agent.inject` em persona `complete`). Nenhum status é concluído automaticamente
 - **⚖️ Barra de progresso ponderada** — cada tarefa tem um peso de esforço (1–5) estimado pelo LLM; a barra avança por **complexidade**, não por contagem
 - **⏱️ Estimativas de tempo** — `~Xm` por tarefa e `~Ym` total no header
 - **🔗 Chips de dependência** — `⇠ T1,T2` com indentação; tarefas bloqueadas ficam esmaecidas até as dependências concluírem

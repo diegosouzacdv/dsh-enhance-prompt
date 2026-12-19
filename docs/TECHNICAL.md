@@ -85,7 +85,11 @@ todoState: Map<sessionId, {
                  //   null = nunca escrita · [] = o modelo limpou a lista
   source,        // 'plan' | 'live'
   instructed,    // true quando as instruções já foram embutidas no prompt (enhance manual)
-  updatedAt
+  updatedAt,
+  staleAt,       // epoch ms do último turn/end completed com itens abertos (0 = lista atual)
+  staleWriteAt,  // updatedAt do último todo/write (referência do staleAt)
+  staleNudgedAt, // quando o lembrete único foi entregue (0 = ainda pendente)
+  todoRev        // contador monotônico de todo/write (entra no treeStamp)
 }>
 taskPlanPrefs: Map<sessionId, boolean>   // toggle reportado pelo client (PATCH)
 subagentLinks: Map<childSid, { parentSid, anchor, name, provider, createdAt }>
@@ -113,8 +117,11 @@ Listener único em `ctx.on('session/event', (session, event) => …)`. Formatos 
 | `todo/write` | `{ todos: TodoItem[] }` | Snapshot commitado e **autoritativo** (last-write-wins). Único caminho que altera a lista ao vivo |
 | `turn/start` | `{ turn, … }` | **v1.8.0**: o primeiro step do turno captura as tools logo depois deste evento → reavalia o shim `todo_write` por agente (troca de preset em sessão vazia) |
 | `system/message` | `{ message: { source: { kind: 'system-prompt', complete?, reset?, … } } }` | **v1.8.0**: `source.complete === true` = persona completa (todo contexto dinâmico descartado) → marca a sessão e entrega o plano pendente por `agent.inject` |
+| `turn/end` | `{ turn, reason: { kind } }` | **stale**: só `reason.kind === 'completed'` e algum todo `pending`/`in_progress` → `staleAt = now`, `staleWriteAt = updatedAt`, `staleNudgedAt = 0`; não altera status nem `updatedAt`. Erro/abort/timeout não marcam |
 
 Listeners separados: `ctx.on('agent/error', { agent, turn, step, error })` → `Debug: investigate agent error (turn N)` (ignora `AbortError`) e `ctx.on('subagent/start', info)` (ver 3.6).
+
+**Plano possivelmente stale**: um `todo/write` novo zera `staleAt`, `staleWriteAt` e `staleNudgedAt` (e incrementa `todoRev`). Enquanto `staleAt` existir, o GET expõe `stale: true`/`staleAt` e o painel mostra o chip "lista pode estar desatualizada". O modelo recebe **um** lembrete por estado stale: `systemPrompt.context` devolve `STALE_NUDGE_TEXT` e grava `staleNudgedAt` (só uma vez; outro `turn/end` completed com pendências rearma). Persona `complete: true` (onde o contexto é descartado) recebe o mesmo texto via `agent.inject` (função `deliverStaleReminderByInject`, o mesmo caminho de inbox do plano). Nada é marcado `completed` automaticamente.
 
 **Lista vazia**: `todo_write({ todos: [] })` é o jeito documentado de o modelo encerrar o rastreio (o lembrete oficial sugere isso). O host guarda `todos: []`, descarta também as tasks planejadas e o painel se esconde. Antes, o painel voltava a mostrar o plano antigo todo pendente.
 
@@ -163,7 +170,7 @@ Duas lacunas descobertas ao vivo: um preset **sem** `@deepseek-ai/dsh-tool-todo`
 - `TaskPanel` faz `GET /plugin/enhance-prompt?session=<id>` a cada **1,5 s** (resiliente: `response.text()` → `JSON.parse` em try/catch) **somente** com Task Plan ligado e sem `panel: 'off'`; pausa com `document.hidden` via `visibilitychange` e retoma com um poll imediato. O timer e o listener saem no cleanup.
 - `sessionId` vem do hook **`inject: sessionId => props`** do registro no slot (padrão dos docks nativos do DSH), com fallback por URL.
 - O **host** compõe as linhas (`rows`: todos ao vivo + metadados do plano via `planTaskId` + sub-tasks de subagentes com `depth`, `sessionId` e `agent`). O merge no client só roda contra um host antigo que não envia `rows`.
-- O client envia `since=<stamp>` e o host responde `{ unchanged: true }` quando nada mudou na árvore (sem recompor nem reenviar milhares de linhas a cada 1,5 s).
+- O client envia `since=<stamp>` e o host responde `{ unchanged: true }` quando nada mudou na árvore (sem recompor nem reenviar milhares de linhas a cada 1,5 s); `treeStamp` inclui `staleAt` e `todoRev` além de `updatedAt`, `linksVersion`, `rev` e uso.
 - Renderiza uma **janela de 400 linhas** centrada na primeira task em andamento ("… N more tasks" no fim), indentação de 14 px por nível limitada a 12 e `↳N` além disso. Progresso e exportação usam todas as linhas.
 - Progresso **ponderado**: `doneWeight / totalWeight`; estimativa total `Σ estimate`.
 - Se a resposta não tem plano **ou o modelo limpou a lista** (`rows` vazio), o painel se esconde; antes, um plano apagado por outro meio ficava na tela até o `⌫` ou um reload.
@@ -199,7 +206,7 @@ Base: `/plugin/enhance-prompt` (handler Node `IncomingMessage`/`ServerResponse` 
 | Método | Entrada | Saída | Notas |
 |---|---|---|---|
 | `POST` | `{ text, sessionId, detailLevel?, taskPlan? }` | `{ enhanced, tasks[], mode, taskPlan, rev, context, usage, usageTotals }` | 415 (content-type), 413 (>100 KB), 400 (JSON inválido/texto vazio/`sessionId` ausente, vazio ou não-string), 404 (`sessionId` desconhecido com sessões vivas), 409 (nenhuma sessão viva), **500** para qualquer falha de `enhanceText` (inclui rate limit, timeout e modelo ausente, com a mensagem em `error`; não existe 429). **Nunca há fallback para o último agente** |
-| `GET` | `?session=<id>&since=<stamp>?&ui=1` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stamp, rows[], usage, panel, hideNativeTodoCard, ui }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true, ui }`. Na primeira chamada de cada sessão reconcilia com o log. As três respostas GET (sem-árvore, `unchanged` e completa) carregam `panel` e `hideNativeTodoCard` (opções da UI do client, BR-159) e `ui: { en, pt }` — os dicionários `ui.*` dos locales do pacote, lidos no `apply()`. `Cache-Control: no-store` |
+| `GET` | `?session=<id>&since=<stamp>?&ui=1` | `{ planId, rev, mode, tasks[], todos[], source, updatedAt, stale, staleAt, stamp, rows[], usage, panel, hideNativeTodoCard, ui }` | **Isolamento estrito**: sessão desconhecida/ausente → `{ planId: null, tasks: [], todos: null, rows: [] }` (sem fallback global). `rows` já inclui os subagentes da sessão. Com `since` igual ao `stamp` atual → `{ planId, stamp, unchanged: true, ui }`. Na primeira chamada de cada sessão reconcilia com o log. As três respostas GET (sem-árvore, `unchanged` e completa) carregam `panel` e `hideNativeTodoCard` (opções da UI do client, BR-159) e `ui: { en, pt }` — os dicionários `ui.*` dos locales do pacote, lidos no `apply()`. `Cache-Control: no-store` |
 | `PATCH` | `{ sessionId, taskPlan }` | `{ ok }` | Alimenta o auto-plano. 400 em JSON inválido; sem validação de content-type nem de tamanho |
 | `DELETE` | `?session=<id>` | `{ cleared, descendants }` | Apaga plano e subárvore de subagentes, cancela agente + subagentes (best-effort) e grava o watermark durável do Clear (`clearedLogs`) para a raiz e os descendentes |
 | `OPTIONS` | — | 204 | Preflight (mesma origem, sem headers CORS) |

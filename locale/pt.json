@@ -26,6 +26,8 @@
     "panel.statsTitle": "Legenda: concluídas/planejadas (+ em progresso) · progresso ponderado · estimativa de tempo (minutos)",
     "panel.liveTitle": "Status vêm do todo_write real do modelo",
     "panel.planTitle": "Plano gerado, ainda não rastreado pelo modelo",
+    "panel.staleChip": "lista pode estar desatualizada",
+    "panel.staleTitle": "O último turno terminou com tarefas abertas. A lista pode estar desatualizada; peça ao agente para reconciliá-la com todo_write.",
     "panel.clearFailed": "Não foi possível limpar a lista de tarefas",
     "panel.confirmClear": "Apagar TODAS as tasks desta sessão?\n\nIsso cancela o plano atual e tenta parar o trabalho do agente.\nEsta ação não pode ser desfeita.",
     "panel.expand": "Expandir lista de tarefas",

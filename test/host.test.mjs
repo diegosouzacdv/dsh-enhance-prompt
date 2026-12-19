@@ -239,7 +239,8 @@ test('auto plan: direct long prompt plans with a PLAN-ONLY call; injected contex
   const ctxText = h.getContext().text({ agent: { session: { id: 's1' } } })
   assert.match(ctxText, /Task Management/)
   assert.match(ctxText, /Create the schema/)
-  assert.match(ctxText, /only when a task changes status/)
+  assert.match(ctxText, /whenever a task changes status. Before your final answer of every turn/)
+  assert.match(ctxText, /never leave finished work in_progress/)
   assert.equal(h.getContext().text({ agent: { session: { id: 'other' } } }), '')
   todoWrite(h, 's1', [T('Create the schema', 'in_progress')])
   assert.equal(h.getContext().text({ agent: { session: { id: 's1' } } }), '')
@@ -1659,4 +1660,165 @@ test('[C2] a transient session-log failure is retried on the next GET', async ()
   } finally {
     console.warn = realWarn
   }
+})
+
+test('turn/end (completed) marks an unfinished Task Plan stale; a new todo_write clears it', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  assert.equal((await h.get('s1')).json.stale, false, 'no state: fresh')
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+
+  // Plan-only state (todos === null) and completed-only lists are never "stale".
+  const planOnly = harness()
+  planOnly.addAgent('p1')
+  await planOnly.http('POST', '/plugin/enhance-prompt', { text: 'build the api please', sessionId: 'p1' })
+  planOnly.sessionEvent('p1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal((await planOnly.get('p1')).json.stale, false)
+  todoWrite(h, 's1', [T('Done', 'completed')])
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal((await h.get('s1')).json.stale, false, 'completed-only list stays fresh')
+
+  // Other reasons (error, abort, timeout, missing reason) are not proof of a stale list.
+  todoWrite(h, 's1', [T('Open', 'in_progress'), T('Later')])
+  const fresh = (await h.get('s1')).json
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'error' } })
+  h.sessionEvent('s1', 'turn/end', {})
+  assert.equal((await h.get('s1')).json.stale, false, 'only completed turns mark stale')
+
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  const stale = (await h.get('s1')).json
+  assert.equal(stale.stale, true)
+  assert.ok(stale.staleAt > 0)
+  assert.notEqual(stale.stamp, fresh.stamp, 'staleAt changes the tree stamp')
+  const saved = new Map(JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8')).todoState).get('s1')
+  assert.equal(saved.staleWriteAt, fresh.updatedAt, 'staleWriteAt references the last todo/write stamp')
+  assert.equal(saved.staleNudgedAt, 0)
+  assert.equal(saved.todoRev, 2, 'todoRev increments once per todo/write')
+  const unchanged = await h.get('s1', '&since=' + encodeURIComponent(stale.stamp))
+  assert.equal(unchanged.json.unchanged, true)
+  assert.equal(unchanged.json.stale, true, 'unchanged answers still carry stale')
+
+  todoWrite(h, 's1', [T('Open', 'completed'), T('Later', 'completed')])
+  const cleared = (await h.get('s1')).json
+  assert.equal(cleared.stale, false, 'a new committed todo/write clears stale')
+  assert.equal(cleared.staleAt, 0)
+  const saved2 = new Map(JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8')).todoState).get('s1')
+  assert.equal(saved2.staleAt, 0)
+  assert.equal(saved2.staleWriteAt, 0)
+  assert.equal(saved2.staleNudgedAt, 0)
+  assert.equal(saved2.todoRev, 3)
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal((await h.get('s1')).json.stale, false, 'completed list after clear stays fresh')
+})
+
+test('the stale reminder in systemPrompt.context is injected once per stale state and re-armed by a new completed turn', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  const text = () => h.getContext().text({ agent: { session: { id: 's1' } } })
+  todoWrite(h, 's1', [T('Open', 'in_progress')])
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal(text(), '', 'Task Plan toggle OFF: no context reminder')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+
+  assert.match(text(), /^The Task Plan still has unfinished items after the last turn — reconcile with todo_write before continuing\.$/)
+  assert.equal(text(), '', 'second assembly in the same stale state does not repeat')
+  assert.equal((await h.get('s1')).json.stale, true, 'the nudge does not clear stale')
+
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.match(text(), /still has unfinished items/, 'a new completed turn re-arms the nudge once')
+  assert.equal(text(), '')
+
+  todoWrite(h, 's1', [T('Open', 'completed')])
+  assert.equal((await h.get('s1')).json.stale, false)
+  assert.equal(text(), '', 'a new todo/write clears both stale and its nudge flag')
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal(text(), '', 'finished list: no reminder')
+})
+
+test('complete persona receives the stale reminder via agent.inject once per stale state', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  sysMsg(h, 's1', true)
+  todoWrite(h, 's1', [T('Open', 'in_progress')])
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal(h.injected.length, 0, 'Task Plan toggle OFF: complete persona gets no injection')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+
+  sysMsg(h, 's1', true)
+  assert.equal(h.injected.length, 1)
+  assert.equal(h.injected[0][0], 's1')
+  assert.match(textOf(h.injected[0][1]), /still has unfinished items/)
+  assert.equal(h.injected[0][1].role, 'user')
+  assert.equal(h.injected[0][1].source.kind, 'enhance-prompt:task-plan')
+  assert.equal(h.injected[0][1].source.form, 'notice')
+  sysMsg(h, 's1', true)
+  assert.equal(h.injected.length, 1, 'one injection per stale state')
+
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal(h.injected.length, 2, 'a new completed turn re-arms the complete-persona nudge')
+  todoWrite(h, 's1', [T('Open', 'completed')])
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal(h.injected.length, 2, 'finished list: no injection')
+  todoWrite(h, 's1', [T('Open 2', 'in_progress')])
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal(h.injected.length, 3)
+})
+
+test('complete-persona stale nudge tolerates missing/throwing inbox and does not mark it as delivered', async () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  await h.http('PATCH', '/plugin/enhance-prompt', { sessionId: 's1', taskPlan: true })
+  sysMsg(h, 's1', true)
+  const realInject = agent.inject
+  const realWarn = console.warn
+  const warns = []
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  try {
+    todoWrite(h, 's1', [T('Open', 'in_progress')])
+    agent.inject = undefined
+    h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+    assert.equal(h.injected.length, 0, 'no inject function: no crash, not marked as delivered')
+    agent.inject = () => { throw new Error('inbox boom') }
+    sysMsg(h, 's1', true)
+    assert.match(warns.join('\n'), /stale reminder injection failed: inbox boom/)
+    assert.equal(h.injected.length, 0)
+    agent.inject = realInject
+    sysMsg(h, 's1', true)
+    assert.equal(h.injected.length, 1, 'the still-unmarked stale state retries successfully')
+  } finally {
+    console.warn = realWarn
+    agent.inject = realInject
+  }
+})
+
+test('treeStamp carries a child staleAt/todoRev forward to the root panel', async () => {
+  const h = harness()
+  h.addAgent('root'); h.addAgent('kid')
+  todoWrite(h, 'root', [T('Root', 'completed')])
+  h.emit('subagent/start', { id: 'kid', parentSessionId: 'root', provider: 'spawn' })
+  const before = (await h.get('root')).json
+  todoWrite(h, 'kid', [T('Kid open', 'in_progress')])
+  todoWrite(h, 'kid', [T('Kid open', 'in_progress'), T('Kid later')])
+  h.sessionEvent('kid', 'turn/end', { reason: { kind: 'completed' } })
+  const after = (await h.get('root')).json
+  assert.equal(after.stale, false, 'the stale flag is for the session that received turn/end')
+  assert.notEqual(after.stamp, before.stamp, 'a stale child changes the root tree stamp')
+})
+
+test('staleWriteAt falls back to 0 for a legacy in-memory state without updatedAt', async () => {
+  const h = harness()
+  h.addAgent('s1')
+  const savedNow = Date.now
+  try {
+    Date.now = () => 0
+    todoWrite(h, 's1', [T('Legacy open', 'in_progress')])
+  } finally {
+    Date.now = savedNow
+  }
+  h.sessionEvent('s1', 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal((await h.get('s1')).json.stale, true)
+  const saved = new Map(JSON.parse(fs.readFileSync(path.join(h.profileDir, 'enhance-prompt-state.json'), 'utf8')).todoState).get('s1')
+  assert.equal(saved.staleWriteAt, 0)
+  assert.ok(saved.staleAt > 0)
 })
