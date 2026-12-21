@@ -1285,3 +1285,21 @@ test('panel: a stale Task Plan shows a localized caveat chip, and it disappears 
   const p = await panelWith(planState({ stale: true, ui: { en: pt, pt } }), { lang: 'pt-BR' })
   assert.match(textOf(p.app.tree), /lista pode estar desatualizada/)
 })
+
+test('panel: LIVE pulses only while the session is running; an idle session shows a static IDLE badge', async () => {
+  const running = await panelWith(planState({ running: true }))
+  assert.match(textOf(running.app.tree), /LIVE/)
+  assert.equal(findAll(running.app.tree, (n) => String(n.props.style?.animation || '').includes('enhance-pulse')).length, 1)
+
+  const idle = await panelWith(planState({ running: false }))
+  assert.match(textOf(idle.app.tree), /IDLE/)
+  assert.doesNotMatch(textOf(idle.app.tree), /LIVE/)
+  assert.equal(findAll(idle.app.tree, (n) => String(n.props.style?.animation || '').includes('enhance-pulse')).length, 0, 'no pulse while idle')
+  const badge = findAll(idle.app.tree, (n) => n.props.title && /Session idle/.test(n.props.title))[0]
+  assert.ok(badge)
+  assert.match(badge.props.title, /not being updated right now/)
+
+  const pt = JSON.parse(fs.readFileSync(new URL('../locale/pt.json', import.meta.url), 'utf8')).ui
+  const localized = await panelWith(planState({ running: false, ui: { en: pt, pt } }), { lang: 'pt-BR' })
+  assert.match(textOf(localized.app.tree), /INATIVA/)
+})

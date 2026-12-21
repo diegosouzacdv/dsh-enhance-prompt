@@ -139,7 +139,7 @@ State is written to `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 | Element | Meaning |
 |---|---|
-| `●LIVE` / `PLAN` | Green pulse = statuses come from the model's real `todo_write`; `PLAN` = generated plan, not yet executed |
+| `●LIVE` / `IDLE` / `PLAN` | `●LIVE` (green pulse) = the session is running and statuses come from the model's real `todo_write`; `IDLE` = same model-sourced list, but the session is not running (static badge); `PLAN` = generated plan, not yet executed |
 | `▾ / ▸` | Expand/collapse (alone on the left) |
 | Progress bar | **Weighted** by task complexity; green when 100% |
 | `5/9+1` | completed/total (+in-progress) |

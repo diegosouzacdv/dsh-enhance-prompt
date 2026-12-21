@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Task Management prompt now requires closing the list** — `taskManagementBody` and the plugin's `todo_write`-shim description say to call `todo_write` whenever a task changes status and, before the final answer of every turn, to mark finished work completed (never leave finished work in_progress), record blockers truthfully and not resend a truly unchanged list.
 
+### Fixed
+- **The LIVE badge no longer pulses for an idle session** — `GET` now exposes `running` from the DSH Agent lifecycle status (`running`/`idle`) and the tree stamp includes it, so the client repaints when the status flips. The header shows the pulsing green `LIVE` badge only while the session is running; a live list from an idle session shows a static neutral `IDLE` (PT `INATIVA`) badge with its own tooltip. `PLAN` is unchanged.
+
 ## [1.10.2] - 2026-12-18
 
 ### Fixed

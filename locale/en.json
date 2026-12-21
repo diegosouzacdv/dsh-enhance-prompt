@@ -26,6 +26,8 @@
     "panel.statsTitle": "Legend: completed/planned (+ in progress) · weighted progress · time estimate (minutes)",
     "panel.liveTitle": "Statuses come from the model's actual todo_write calls",
     "panel.planTitle": "Generated plan, not yet tracked by the model",
+    "panel.idleLabel": "IDLE",
+    "panel.idleTitle": "Session idle — the list comes from the last model todo_write and is not being updated right now",
     "panel.staleChip": "list may be out of date",
     "panel.staleTitle": "The last turn ended with unfinished tasks. The list may be out of date; ask the agent to reconcile it with todo_write.",
     "panel.clearFailed": "Could not clear the task list",

@@ -1822,3 +1822,25 @@ test('staleWriteAt falls back to 0 for a legacy in-memory state without updatedA
   assert.equal(saved.staleWriteAt, 0)
   assert.ok(saved.staleAt > 0)
 })
+
+test('GET running follows agent.status and the tree stamp changes when it flips', async () => {
+  const h = harness()
+  const agent = h.addAgent('s1')
+  agent.status = 'idle'
+  todoWrite(h, 's1', [T('Work', 'in_progress')])
+  const idle = (await h.get('s1')).json
+  assert.equal(idle.running, false)
+
+  agent.status = 'running'
+  const active = (await h.get('s1', '&since=' + encodeURIComponent(idle.stamp))).json
+  assert.equal(active.unchanged, undefined, 'running flips the stamp even without a todo/write')
+  assert.equal(active.running, true)
+  const unchanged = (await h.get('s1', '&since=' + encodeURIComponent(active.stamp))).json
+  assert.equal(unchanged.unchanged, true)
+  assert.equal(unchanged.running, true, 'unchanged answers keep the running flag')
+
+  agent.status = 'idle'
+  const back = (await h.get('s1', '&since=' + encodeURIComponent(active.stamp))).json
+  assert.equal(back.unchanged, undefined)
+  assert.equal(back.running, false)
+})
