@@ -1489,7 +1489,8 @@ export function apply(ctx, config) {
       if (r > maxTodoRev) maxTodoRev = r
     }
     // usage changes must bump the stamp too, or the client would keep a stale ⚡ counter
-    return maxUpdated + '.' + linksVersion + '.' + (todoState.get(rootSid)?.rev || 0) + '.' + (usageStats.get(rootSid)?.updatedAt || 0) + '.' + maxStale + '.' + maxTodoRev
+    const active = agents.get(rootSid)?.status === 'running' ? 1 : 0
+    return maxUpdated + '.' + linksVersion + '.' + (todoState.get(rootSid)?.rev || 0) + '.' + (usageStats.get(rootSid)?.updatedAt || 0) + '.' + maxStale + '.' + maxTodoRev + '.' + active
   }
 
   /** Stop the session's agent and its subagents (best effort, documented APIs). */
@@ -1918,15 +1919,16 @@ export function apply(ctx, config) {
               }
               const state = sid ? todoState.get(sid) : undefined
               const stale = !!(state && state.staleAt)
+              const running = !!(sid && agents.get(sid)?.status === 'running')
               const hasTree = !!sid && (!!state || descendantsOf(sid).some((c) => todoState.has(c)))
               res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
               if (!hasTree) {
-                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], stale: false, staleAt: 0, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
+                res.end(JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], stale: false, staleAt: 0, running, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
                 return
               }
               const stamp = treeStamp(sid)
               if (since && since === stamp) {
-                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, stale, staleAt: state?.staleAt || 0, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
+                res.end(JSON.stringify({ planId: state?.planId || 'tree', stamp, unchanged: true, stale, staleAt: state?.staleAt || 0, running, usage: usageStats.get(sid) || null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi }))
                 return
               }
               res.end(JSON.stringify({
@@ -1939,6 +1941,7 @@ export function apply(ctx, config) {
                 updatedAt: state?.updatedAt || 0,
                 stale,
                 staleAt: state?.staleAt || 0,
+                running,
                 stamp,
                 rows: composeRows(sid),
                 usage: usageStats.get(sid) || null,
@@ -1949,7 +1952,7 @@ export function apply(ctx, config) {
               console.warn('[enhance-prompt] Task Plan GET failed' + (sid ? ' for session ' + sid : '') + ':', err?.stack || err?.message || String(err))
               // Headers already sent (status locked to 200): only the body is completed; otherwise the
               // degraded answer is written from scratch. Either way the client gets a parseable plan.
-              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], stale: false, staleAt: 0, usage: null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi })
+              const degraded = JSON.stringify({ planId: null, tasks: [], todos: null, rows: [], stale: false, staleAt: 0, running: false, usage: null, panel: panelMode, hideNativeTodoCard: hideNativeTodoCard, ui: servedUi })
               if (!res.headersSent) {
                 res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
               }

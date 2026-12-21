@@ -669,6 +669,7 @@ window.__ModuleLoader__.load({
           var toggleTitle = expanded ? uiText(servedUi, 'panel.collapse', 'Collapse task list') : uiText(servedUi, 'panel.expand', 'Expand task list');
           var liveTitle = uiText(servedUi, 'panel.liveTitle', "Statuses come from the model's actual todo_write calls");
           var planTitle = uiText(servedUi, 'panel.planTitle', 'Generated plan, not yet tracked by the model');
+          var idleTitle = uiText(servedUi, 'panel.idleTitle', 'Session idle — the list comes from the last model todo_write and is not being updated right now');
           var staleTitle = uiText(servedUi, 'panel.staleTitle', 'The last turn ended with unfinished tasks. The list may be out of date; ask the agent to reconcile it with todo_write.');
 
           var panel = h('div', { style: panelStyle },
@@ -688,9 +689,11 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3z', fill: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent)' })),
               h('span', { style: { fontWeight: 700, fontSize: 13, letterSpacing: 0.2, whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, uiText(servedUi, 'panel.title', 'Task Plan')),
               isLive
-                ? h('span', { title: liveTitle, style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
-                    h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
-                    'LIVE')
+                ? state.running === false
+                  ? h('span', { title: idleTitle, style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, uiText(servedUi, 'panel.idleLabel', 'IDLE'))
+                  : h('span', { title: liveTitle, style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-state-success-primary)', fontFamily: 'monospace', flexShrink: 0 } },
+                      h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-success-primary)', boxShadow: '0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary) 90%, transparent)', animation: 'enhance-pulse 1.2s ease-in-out infinite', display: 'inline-block' } }),
+                      'LIVE')
                 : h('span', { title: planTitle, style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace', flexShrink: 0 } }, 'PLAN'),
               // Expand/collapse — alone on the left side
               iconBtn('toggle', toggleTitle, function() { setExpandedOverride(!expanded); }, expanded ? '▾' : '▸'),

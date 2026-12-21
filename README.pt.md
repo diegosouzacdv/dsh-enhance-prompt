@@ -139,7 +139,7 @@ O estado é gravado em `<DSH_PROFILE_DIR>/enhance-prompt-state.json`:
 
 | Elemento | Significado |
 |---|---|
-| `●LIVE` / `PLAN` | Pulso verde = status vêm do `todo_write` real do modelo; `PLAN` = plano gerado, ainda não executado |
+| `●LIVE` / `INATIVA` / `PLAN` | `●LIVE` (pulso verde) = sessão em execução e status vêm do `todo_write` real do modelo; `INATIVA` = mesma lista vinda do modelo, mas a sessão não está rodando (selo estático); `PLAN` = plano gerado, ainda não executado |
 | `▾ / ▸` | Expandir/recolher (sozinho à esquerda) |
 | Barra de progresso | **Ponderada** pela complexidade; verde em 100% |
 | `5/9+1` | concluídas/total (+em progresso) |
